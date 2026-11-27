@@ -150,5 +150,131 @@
             (should (equal (alist-get 'last-reply summary) "最終の応答"))))
       (delete-file file))))
 
+(defmacro vterm-ai-dashboard-test--with-windows (vars &rest body)
+  "Split the frame into three windows bound to VARS, run BODY, restore."
+  (declare (indent 1))
+  `(save-window-excursion
+     (delete-other-windows)
+     (let* ((,(nth 0 vars) (selected-window))
+            (,(nth 1 vars) (split-window ,(nth 0 vars)))
+            (,(nth 2 vars) (split-window ,(nth 1 vars))))
+       ,@body)))
+
+(defun vterm-ai-dashboard-test--goto-other (buf)
+  "Run `vterm-ai-goto-buffer-other-window' with BUF as the session's buffer."
+  (let ((session (make-vterm-ai-session :type "claude" :vterm-buffer buf)))
+    (cl-letf (((symbol-function 'vterm-ai-dashboard--session-at-point)
+               (lambda () session)))
+      (vterm-ai-goto-buffer-other-window))))
+
+(defmacro vterm-ai-dashboard-test--with-buffers (&rest body)
+  "Run BODY with VT, OTHER and DASH bound to fresh buffers, then kill them.
+Names must not start with a space: such buffers are not recorded in
+`window-prev-buffers'."
+  `(let ((vt (get-buffer-create "*vt-test*"))
+         (other (get-buffer-create "*other-test*"))
+         (dash (get-buffer-create "*dash-test*")))
+     (unwind-protect (progn ,@body)
+       (mapc #'kill-buffer (list vt other dash)))))
+
+(defun vterm-ai-dashboard-test--show (window buffer)
+  "Show BUFFER in WINDOW and run the hook redisplay would run.
+Window change functions do not run in batch mode."
+  (set-window-buffer window buffer)
+  (with-current-buffer buffer
+    (run-hook-with-args 'window-buffer-change-functions window)))
+
+(ert-deftest vterm-ai-dashboard-test-other-window-uses-last-window ()
+  ;; W2 showed the buffer first, W3 last.  Emacs' own
+  ;; `display-buffer-in-previous-window' would pick W2.
+  (vterm-ai-dashboard-test--with-buffers
+   (vterm-ai-dashboard-test--with-windows (w1 w2 w3)
+     (vterm-ai-data--track-windows vt)
+     (set-window-buffer w1 dash)
+     (with-selected-window w2
+       (switch-to-buffer vt)
+       (with-current-buffer vt
+         (run-hook-with-args 'window-buffer-change-functions w2))
+       (switch-to-buffer other))
+     (vterm-ai-dashboard-test--show w3 vt)
+     (vterm-ai-dashboard-test--show w3 other)
+     (should (eq (vterm-ai-data-last-window vt) w3))
+     (select-window w1)
+     (vterm-ai-dashboard-test--goto-other vt)
+     (should (eq (selected-window) w3))
+     (should (eq (window-buffer w3) vt))
+     (should (eq (window-buffer w2) other))
+     (should (eq (window-buffer w1) dash)))))
+
+(ert-deftest vterm-ai-dashboard-test-record-skips-removed-window ()
+  ;; The hook also runs for the window the buffer just left.
+  (vterm-ai-dashboard-test--with-buffers
+   (vterm-ai-dashboard-test--with-windows (w1 w2 _w3)
+     (vterm-ai-data--track-windows vt)
+     (vterm-ai-dashboard-test--show w2 vt)
+     (vterm-ai-dashboard-test--show w1 vt)
+     (set-window-buffer w1 other)
+     (with-current-buffer vt
+       (run-hook-with-args 'window-buffer-change-functions w1))
+     (should (eq (vterm-ai-data-last-window vt) w1))
+     ;; Selecting W2, still showing the buffer, makes it the last one.
+     (select-window w2)
+     (with-current-buffer vt
+       (run-hook-with-args 'window-selection-change-functions w2))
+     (should (eq (vterm-ai-data-last-window vt) w2))
+     ;; Losing selection does not count.
+     (vterm-ai-dashboard-test--show w1 vt)
+     (with-current-buffer vt
+       (run-hook-with-args 'window-selection-change-functions w1))
+     (should (eq (vterm-ai-data-last-window vt) w1)))))
+
+(ert-deftest vterm-ai-dashboard-test-track-windows-is-buffer-local ()
+  (vterm-ai-dashboard-test--with-buffers
+   (vterm-ai-dashboard-test--with-windows (_w1 w2 _w3)
+     (set-window-buffer w2 vt)
+     (vterm-ai-data--track-windows vt)
+     (vterm-ai-data--track-windows vt)
+     ;; Seeded with the window already showing the buffer.
+     (should (eq (vterm-ai-data-last-window vt) w2))
+     (with-current-buffer vt
+       (should (equal (cl-count #'vterm-ai-data--on-window-buffer
+                                window-buffer-change-functions)
+                      1)))
+     (should-not (memq #'vterm-ai-data--on-window-buffer
+                       (default-value 'window-buffer-change-functions)))
+     (should-not (memq #'vterm-ai-data--on-window-selection
+                       (default-value 'window-selection-change-functions)))
+     (with-current-buffer other
+       (should-not (memq #'vterm-ai-data--on-window-buffer
+                         window-buffer-change-functions))))))
+
+(ert-deftest vterm-ai-dashboard-test-other-window-falls-back ()
+  (vterm-ai-dashboard-test--with-buffers
+   (vterm-ai-dashboard-test--with-windows (w1 w2 _w3)
+     (vterm-ai-data--track-windows vt)
+     (set-window-buffer w1 dash)
+     ;; The recorded window was deleted.
+     (vterm-ai-dashboard-test--show w2 vt)
+     (vterm-ai-dashboard-test--show w2 other)
+     (delete-window w2)
+     (select-window w1)
+     (vterm-ai-dashboard-test--goto-other vt)
+     (should-not (eq (selected-window) w1))
+     (should (eq (window-buffer (selected-window)) vt))
+     (should (eq (window-buffer w1) dash)))))
+
+(ert-deftest vterm-ai-dashboard-test-other-window-never-uses-dashboard ()
+  (vterm-ai-dashboard-test--with-buffers
+   (vterm-ai-dashboard-test--with-windows (w1 _w2 _w3)
+     (vterm-ai-data--track-windows vt)
+     ;; The buffer was last shown in the dashboard's own window.
+     (vterm-ai-dashboard-test--show w1 vt)
+     (vterm-ai-dashboard-test--show w1 dash)
+     (select-window w1)
+     (vterm-ai-dashboard-test--goto-other vt)
+     (should-not (eq (selected-window) w1))
+     (should (eq (window-buffer (selected-window)) vt))
+     (should (eq (window-buffer w1) dash)))))
+
 (provide 'vterm-ai-dashboard-test)
 ;;; vterm-ai-dashboard-test.el ends here

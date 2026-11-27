@@ -88,6 +88,42 @@ Each plist has keys :name :get-sessions-async :enrich :detail.")
             (puthash (process-id vterm--process) buf table)))))
     table))
 
+;;; --- Last window that showed an agent's vterm buffer ---
+
+(defvar-local vterm-ai-data--last-window nil
+  "Window that most recently showed this agent's vterm buffer.")
+
+(defun vterm-ai-data--on-window-buffer (window)
+  "Remember WINDOW if it shows the current buffer.
+Run buffer-locally from `window-buffer-change-functions', which also
+calls it for windows the buffer was just removed from; skip those."
+  (when (eq (window-buffer window) (current-buffer))
+    (setq vterm-ai-data--last-window window)))
+
+(defun vterm-ai-data--on-window-selection (window)
+  "Remember WINDOW if it was just selected and shows the current buffer.
+Run buffer-locally from `window-selection-change-functions', which also
+calls it for the window that lost selection; skip that one."
+  (when (eq window (frame-selected-window (window-frame window)))
+    (vterm-ai-data--on-window-buffer window)))
+
+(defun vterm-ai-data--track-windows (buffer)
+  "Start recording the windows that show BUFFER, once per buffer.
+The hooks are buffer-local, so no other buffer is affected."
+  (with-current-buffer buffer
+    (unless (local-variable-p 'vterm-ai-data--last-window)
+      (setq vterm-ai-data--last-window (get-buffer-window buffer))
+      (add-hook 'window-buffer-change-functions
+                #'vterm-ai-data--on-window-buffer nil t)
+      (add-hook 'window-selection-change-functions
+                #'vterm-ai-data--on-window-selection nil t))))
+
+(defun vterm-ai-data-last-window (buffer)
+  "Return the window that most recently showed BUFFER, or nil.
+The window may since have been deleted; check `window-live-p'."
+  (and (buffer-live-p buffer)
+       (buffer-local-value 'vterm-ai-data--last-window buffer)))
+
 (defun vterm-ai-data--find-vterm-buffer (agent-pid ppid-table vterm-table)
   "Walk PPID chain from AGENT-PID to find a matching vterm buffer."
   (let ((pid agent-pid)
@@ -194,6 +230,8 @@ MY-GEN is checked against the current generation to discard stale data."
                             type (vterm-ai-session-cwd session)
                             (error-message-string err)))))
               (vterm-ai-data-apply-osc session)
+              (let ((buf (vterm-ai-session-vterm-buffer session)))
+                (when buf (vterm-ai-data--track-windows buf)))
               (push session sessions)))))
       (setq vterm-ai-data--collect-processes nil)
       (funcall callback (nreverse sessions)))))

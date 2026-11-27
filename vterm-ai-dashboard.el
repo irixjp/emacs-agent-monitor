@@ -651,13 +651,33 @@ its hook record is the only way to follow it within a turn."
         (switch-to-buffer buf)
       (message "No vterm buffer linked to this session"))))
 
+(defun vterm-ai-dashboard--usable-last-window (buf)
+  "Return the window that last showed BUF if `o' may display BUF there.
+The window must be live, not the selected (dashboard) window, on a
+visible frame, and not dedicated to another buffer."
+  (let ((win (vterm-ai-data-last-window buf)))
+    (and (window-live-p win)
+         (not (eq win (selected-window)))
+         (eq (frame-visible-p (window-frame win)) t)
+         (or (not (window-dedicated-p win))
+             (eq (window-buffer win) buf))
+         win)))
+
 (defun vterm-ai-goto-buffer-other-window ()
-  "Open the vterm buffer for the session at point in another window."
+  "Open the vterm buffer for the session at point in another window.
+Use the window that last showed the buffer, as recorded by
+`vterm-ai-data--track-windows'.  When that window is gone or unusable,
+behave like `switch-to-buffer-other-window'."
   (interactive)
   (let* ((session (vterm-ai-dashboard--session-at-point))
          (buf (and session (vterm-ai-session-vterm-buffer session))))
     (if buf
-        (switch-to-buffer-other-window buf)
+        (let ((win (vterm-ai-dashboard--usable-last-window buf)))
+          (pop-to-buffer buf (if win
+                                 `((display-buffer-in-previous-window)
+                                   (previous-window . ,win)
+                                   (inhibit-same-window . t))
+                               t)))
       (message "No vterm buffer linked to this session"))))
 
 (defun vterm-ai-open-dired ()
