@@ -1,5 +1,5 @@
-// vterm-ai-status.js --- OpenCode plugin: expose live busy/idle/asking
-// status to vterm-ai (https://github.com/irixjp/emacs-vterm-ai).
+// agent-monitor-status.js --- OpenCode plugin: expose live busy/idle/asking
+// status to agent-monitor (https://github.com/irixjp/emacs-agent-monitor).
 //
 // Why this exists:
 //
@@ -8,23 +8,23 @@
 // fact. It never records that a permission request is currently pending
 // (that state lives only in memory inside the running process), and the
 // terminal title OpenCode sets does not change with state either. So
-// there is no way for an outside observer (like vterm-ai, polling from
+// there is no way for an outside observer (like agent-monitor, polling from
 // Emacs) to detect the "asking" state without help from inside the
 // process itself.
 //
 // This plugin hooks OpenCode's internal event bus and writes a small
 // per-process JSON file every time the session's busy/idle status
-// changes, or a permission request is opened/resolved. vterm-ai's
-// OpenCode provider (vterm-ai-opencode.el) reads this file and uses it
+// changes, or a permission request is opened/resolved. agent-monitor's
+// OpenCode provider (agent-monitor-opencode.el) reads this file and uses it
 // to fill the gap the database and terminal title can't cover.
 //
 // Install:
 //   Global (recommended, applies to every project):
-//     cp vterm-ai-status.js ~/.config/opencode/plugins/
-//   Or from Emacs: M-x vterm-ai-opencode-install-plugin
+//     cp agent-monitor-status.js ~/.config/opencode/plugins/
+//   Or from Emacs: M-x agent-monitor-opencode-install-plugin
 //
 // Status file:
-//   ~/.local/share/opencode/vterm-ai-status/<sanitized-directory>-<pid>.json
+//   ~/.local/share/opencode/agent-monitor-status/<sanitized-directory>-<pid>.json
 //   { "status": "idle" | "busy" | "waiting", "directory": "...",
 //     "pid": <opencode process pid>, "updated": <epoch ms> }
 //
@@ -32,9 +32,9 @@
 // two OpenCode processes running in the same directory at the same
 // time -- e.g. two terminals both cd'd into the same project -- each
 // get their own file instead of racing to overwrite one shared file.
-// vterm-ai-opencode.el looks up the file for the exact pid of the
+// agent-monitor-opencode.el looks up the file for the exact pid of the
 // process it is currently tracking, so this fully avoids that race
-// (see vterm-ai-opencode--status-file).
+// (see agent-monitor-opencode--status-file).
 //
 // Files are only ever added, never actively removed on exit (plugins
 // have no shutdown hook to do that in), so each process also sweeps
@@ -45,10 +45,10 @@ import { writeFileSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 
 import { homedir } from "os"
 import path from "path"
 
-const STATUS_DIR = path.join(homedir(), ".local", "share", "opencode", "vterm-ai-status")
+const STATUS_DIR = path.join(homedir(), ".local", "share", "opencode", "agent-monitor-status")
 
-// Must match the sanitization done by `vterm-ai-opencode--status-file`
-// in vterm-ai-opencode.el exactly, or the two sides will look for
+// Must match the sanitization done by `agent-monitor-opencode--status-file`
+// in agent-monitor-opencode.el exactly, or the two sides will look for
 // different filenames.
 function sanitize(directory) {
   return directory.replace(/[^a-zA-Z0-9]/g, "-")
@@ -87,7 +87,7 @@ function cleanupStale(dirPrefix, ownFile) {
   }
 }
 
-export const VtermAiStatusPlugin = async (ctx) => {
+export const AgentMonitorStatusPlugin = async (ctx) => {
   let statusFile
   let dirPrefix
   try {

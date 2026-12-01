@@ -1,4 +1,4 @@
-;;; vterm-ai-dashboard.el --- Dashboard UI for vterm-ai  -*- lexical-binding: t; -*-
+;;; agent-monitor-dashboard.el --- Dashboard UI for agent-monitor  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Provides a card-style dashboard showing all AI agent sessions.
@@ -6,136 +6,136 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'vterm-ai-data)
+(require 'agent-monitor-data)
 
-(defvar vterm-ai-refresh-interval)
-(declare-function vterm-ai-resume "vterm-ai-resume")
+(defvar agent-monitor-refresh-interval)
+(declare-function agent-monitor-resume "agent-monitor-resume")
 
-(defface vterm-ai-status-busy
+(defface agent-monitor-status-busy
   '((t :foreground "orange" :weight bold))
   "Face for busy agent instances."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-status-idle
+(defface agent-monitor-status-idle
   '((t :foreground "green" :weight bold))
   "Face for idle agent instances."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-status-asking
+(defface agent-monitor-status-asking
   '((t :foreground "red" :weight bold :inverse-video t))
   "Face for agent instances waiting for user input."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-status-done
+(defface agent-monitor-status-done
   '((t :foreground "deep sky blue" :weight bold))
   "Face for agent instances that finished a turn the user has not acted on."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-status-error
+(defface agent-monitor-status-error
   '((t :foreground "red" :weight bold))
   "Face for agent instances that reported an error."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defcustom vterm-ai-dashboard-tick-interval 10
+(defcustom agent-monitor-dashboard-tick-interval 10
   "Seconds between updates of the elapsed times, or nil to disable.
 Each update rewrites only the elapsed-time labels, and only while the
 dashboard is shown on a visible frame.  State changes redraw at once
 regardless of this interval."
   :type '(choice (integer :tag "Seconds") (const :tag "Disabled" nil))
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defcustom vterm-ai-dashboard-activity-interval 2
+(defcustom agent-monitor-dashboard-activity-interval 2
   "Seconds between re-reads of provider activity (Codex's hook record).
 Runs only while the dashboard is visible and a session whose provider
 supplies activity is BUSY or ASKING.  nil disables it."
   :type '(choice (number :tag "Seconds") (const :tag "Disabled" nil))
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defvar vterm-ai-dashboard--activity-timer nil
+(defvar agent-monitor-dashboard--activity-timer nil
   "Timer that re-reads provider activity.")
 
-(defcustom vterm-ai-dashboard-compact t
+(defcustom agent-monitor-dashboard-compact t
   "When non-nil, size each card by its state for small windows.
 ASKING, DONE, and ERROR get details, BUSY gets what it is doing, and
 other states get one line.  `v' toggles this in the dashboard."
   :type 'boolean
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defcustom vterm-ai-dashboard-stale-after 1800
+(defcustom agent-monitor-dashboard-stale-after 1800
   "Seconds of IDLE after which a session collapses into a summary line.
 nil keeps every session visible.  `i' toggles showing them."
   :type '(choice (integer :tag "Seconds") (const :tag "Never" nil))
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-card-asking
+(defface agent-monitor-card-asking
   '((((background dark)) :background "#3a2f05")
     (t :background "#fff3cc"))
   "Background of cards waiting on the user."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-card-done
+(defface agent-monitor-card-done
   '((((background dark)) :background "#0f2e1b")
     (t :background "#e4f4e8"))
   "Background of cards that finished a turn."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defvar-local vterm-ai-dashboard--show-stale nil
+(defvar-local agent-monitor-dashboard--show-stale nil
   "Non-nil to show sessions that have been IDLE for a long time.")
 
-(defcustom vterm-ai-dashboard-osc-debounce 0.3
+(defcustom agent-monitor-dashboard-osc-debounce 0.3
   "Seconds to gather OSC 7501 status changes before one redraw."
   :type 'number
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-no-buffer
+(defface agent-monitor-no-buffer
   '((t :foreground "gray50"))
   "Face for sessions with no linked vterm buffer."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-session-name
+(defface agent-monitor-session-name
   '((t :weight bold))
   "Face for session name."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-label
+(defface agent-monitor-label
   '((t :foreground "gray60"))
   "Face for field labels."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-separator
+(defface agent-monitor-separator
   '((t :foreground "gray40"))
   "Face for separators between sessions."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defface vterm-ai-help-key
-  '((t :inherit vterm-ai-label :weight bold))
+(defface agent-monitor-help-key
+  '((t :inherit agent-monitor-label :weight bold))
   "Face for key names in the keybinding hint line."
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defconst vterm-ai-dashboard--keybinding-hint
+(defconst agent-monitor-dashboard--keybinding-hint
   '((("RET" . "Open") ("o" . "Other Win") ("d" . "Dired") ("D" . "Detail"))
     (("g" . "Refresh") ("n/p" . "Next/Prev") ("q" . "Quit"))
     (("i" . "Quiet idle") ("v" . "Compact/Full") ("R" . "Resume")))
   "Rows of (KEY . DESCRIPTION) shown as a hint below the header line.
-Each inner list is rendered on its own line, since vterm-ai is meant
+Each inner list is rendered on its own line, since agent-monitor is meant
 to be used in narrow windows.")
 
-(defvar vterm-ai-dashboard--sessions nil
+(defvar agent-monitor-dashboard--sessions nil
   "Current list of sessions displayed in the dashboard.")
 
-(defvar vterm-ai-dashboard--timer nil
+(defvar agent-monitor-dashboard--timer nil
   "Refresh timer for the dashboard.")
 
-(defvar vterm-ai-dashboard--tick-timer nil
+(defvar agent-monitor-dashboard--tick-timer nil
   "Timer that redraws elapsed times.")
 
-(defvar vterm-ai-dashboard--osc-timer nil
+(defvar agent-monitor-dashboard--osc-timer nil
   "Pending debounced redraw after OSC 7501 changes.")
 
-(defvar vterm-ai-dashboard--osc-unknown-buffer nil
+(defvar agent-monitor-dashboard--osc-unknown-buffer nil
   "Non-nil when a changed vterm buffer belongs to no displayed session.")
 
-(defun vterm-ai-dashboard--status-text (status)
+(defun agent-monitor-dashboard--status-text (status)
   "Return display text for STATUS string."
   (cond
    ((equal status "waiting") "ASKING")
@@ -146,18 +146,18 @@ to be used in narrow windows.")
    ((equal status "error") "ERROR")
    (t (upcase (or status "?")))))
 
-(defun vterm-ai-dashboard--status-face (status)
+(defun agent-monitor-dashboard--status-face (status)
   "Return the face for STATUS string."
   (cond
-   ((equal status "waiting") 'vterm-ai-status-asking)
-   ((equal status "busy") 'vterm-ai-status-busy)
-   ((equal status "running") 'vterm-ai-status-busy)
-   ((equal status "idle") 'vterm-ai-status-idle)
-   ((equal status "done") 'vterm-ai-status-done)
-   ((equal status "error") 'vterm-ai-status-error)
+   ((equal status "waiting") 'agent-monitor-status-asking)
+   ((equal status "busy") 'agent-monitor-status-busy)
+   ((equal status "running") 'agent-monitor-status-busy)
+   ((equal status "idle") 'agent-monitor-status-idle)
+   ((equal status "done") 'agent-monitor-status-done)
+   ((equal status "error") 'agent-monitor-status-error)
    (t 'default)))
 
-(defun vterm-ai-dashboard--status-sort-priority (status)
+(defun agent-monitor-dashboard--status-sort-priority (status)
   "Return the display sort priority for STATUS.
 Lower values are shown first: ASKING, DONE, IDLE, then BUSY/RUNNING,
 with any other status shown last."
@@ -169,7 +169,7 @@ with any other status shown last."
    ((equal status "running") 3)
    (t 4)))
 
-(defun vterm-ai-dashboard--format-elapsed (since)
+(defun agent-monitor-dashboard--format-elapsed (since)
   "Return elapsed time from SINCE as M:SS or H:MM:SS, or nil."
   (when since
     (let* ((secs (max 0 (floor (- (float-time) since))))
@@ -180,37 +180,37 @@ with any other status shown last."
           (format "%d:%02d:%02d" h m s)
         (format "%d:%02d" m s)))))
 
-(defun vterm-ai-dashboard--status-label (status since)
+(defun agent-monitor-dashboard--status-label (status since)
   "Return \"[STATUS ELAPSED]\" text for STATUS that began at SINCE."
-  (let ((elapsed (vterm-ai-dashboard--format-elapsed since)))
-    (format "[%s%s]" (vterm-ai-dashboard--status-text status)
+  (let ((elapsed (agent-monitor-dashboard--format-elapsed since)))
+    (format "[%s%s]" (agent-monitor-dashboard--status-text status)
             (if elapsed (concat " " elapsed) ""))))
 
-(defun vterm-ai-dashboard--label-string (status since face)
+(defun agent-monitor-dashboard--label-string (status since face)
   "Return the status label for STATUS that began at SINCE, shown in FACE.
 A label with an elapsed time carries SINCE and STATUS as text properties
-so `vterm-ai-dashboard--update-elapsed' can rewrite it in place."
-  (let ((label (propertize (vterm-ai-dashboard--status-label status since)
+so `agent-monitor-dashboard--update-elapsed' can rewrite it in place."
+  (let ((label (propertize (agent-monitor-dashboard--status-label status since)
                            'face face)))
     (when since
       (add-text-properties 0 (length label)
-                           (list 'vterm-ai-since since 'vterm-ai-status status)
+                           (list 'agent-monitor-since since 'agent-monitor-status status)
                            label))
     label))
 
-(defun vterm-ai-dashboard--update-elapsed ()
+(defun agent-monitor-dashboard--update-elapsed ()
   "Rewrite only the elapsed-time labels in the current buffer.
 Labels whose text is unchanged are left alone, so a tick that changes
 nothing modifies nothing."
   (let ((inhibit-read-only t)
         (pos (point-min)))
     (save-excursion
-      (while (setq pos (text-property-not-all pos (point-max) 'vterm-ai-since nil))
-        (let* ((end (or (next-single-property-change pos 'vterm-ai-since)
+      (while (setq pos (text-property-not-all pos (point-max) 'agent-monitor-since nil))
+        (let* ((end (or (next-single-property-change pos 'agent-monitor-since)
                         (point-max)))
-               (new (vterm-ai-dashboard--status-label
-                     (get-text-property pos 'vterm-ai-status)
-                     (get-text-property pos 'vterm-ai-since))))
+               (new (agent-monitor-dashboard--status-label
+                     (get-text-property pos 'agent-monitor-status)
+                     (get-text-property pos 'agent-monitor-since))))
           (if (string= new (buffer-substring-no-properties pos end))
               (setq pos end)
             (let ((props (text-properties-at pos)))
@@ -219,7 +219,7 @@ nothing modifies nothing."
               (insert (apply #'propertize new props))
               (setq pos (point)))))))))
 
-(defun vterm-ai-dashboard--sort-sessions (sessions)
+(defun agent-monitor-dashboard--sort-sessions (sessions)
   "Return SESSIONS ordered ASKING, DONE, IDLE, BUSY, then everything else.
 Sessions with the same status keep their relative order."
   (let ((indexed (let ((i -1))
@@ -227,19 +227,19 @@ Sessions with the same status keep their relative order."
     (mapcar #'cdr
             (sort indexed
                   (lambda (a b)
-                    (let ((pa (vterm-ai-dashboard--status-sort-priority
-                               (vterm-ai-session-status (cdr a))))
-                          (pb (vterm-ai-dashboard--status-sort-priority
-                               (vterm-ai-session-status (cdr b)))))
+                    (let ((pa (agent-monitor-dashboard--status-sort-priority
+                               (agent-monitor-session-status (cdr a))))
+                          (pb (agent-monitor-dashboard--status-sort-priority
+                               (agent-monitor-session-status (cdr b)))))
                       (if (= pa pb)
                           (< (car a) (car b))
                         (< pa pb))))))))
 
-(defun vterm-ai-dashboard--session-at-point ()
+(defun agent-monitor-dashboard--session-at-point ()
   "Return the session at point, or nil."
-  (get-text-property (point) 'vterm-ai-session))
+  (get-text-property (point) 'agent-monitor-session))
 
-(defun vterm-ai-dashboard--wrap-text (text width)
+(defun agent-monitor-dashboard--wrap-text (text width)
   "Wrap TEXT to WIDTH columns, return as a single string with newlines."
   (if (or (null text) (string-empty-p text))
       ""
@@ -249,7 +249,7 @@ Sessions with the same status keep their relative order."
         (fill-region (point-min) (point-max)))
       (buffer-string))))
 
-(defun vterm-ai-dashboard--mode-display (mode)
+(defun agent-monitor-dashboard--mode-display (mode)
   "Return display string for permission MODE."
   (cond
    ((or (not (stringp mode)) (string-empty-p mode)) nil)
@@ -259,27 +259,28 @@ Sessions with the same status keep their relative order."
    ((equal mode "default") "Default")
    (t mode)))
 
-(defun vterm-ai-dashboard--card-format (session)
+(defun agent-monitor-dashboard--card-format (session)
   "Return how SESSION's card is drawn: `full', `detail', `busy', or `line'.
 In the compact view, cards that need a look (ASKING, DONE, ERROR) get
 details, BUSY gets what it is doing, and the rest get a single line."
-  (let ((status (vterm-ai-session-status session)))
+  (let ((status (agent-monitor-session-status session)))
     (cond
-     ((not vterm-ai-dashboard-compact) 'full)
+     ((not agent-monitor-dashboard-compact) 'full)
      ((member status '("waiting" "done" "error")) 'detail)
      ((equal status "busy") 'busy)
      (t 'line))))
 
-(defun vterm-ai-dashboard--stale-p (session)
-  "Return non-nil if SESSION has been IDLE for `vterm-ai-dashboard-stale-after'.
-A session with no known start of the state is never stale."
-  (let ((since (vterm-ai-session-state-since session)))
-    (and vterm-ai-dashboard-stale-after
+(defun agent-monitor-dashboard--stale-p (session)
+  "Return non-nil if SESSION has been IDLE for too long.
+The limit is `agent-monitor-dashboard-stale-after'.  A session with no
+known start of the state is never stale."
+  (let ((since (agent-monitor-session-state-since session)))
+    (and agent-monitor-dashboard-stale-after
          since
-         (equal (vterm-ai-session-status session) "idle")
-         (> (- (float-time) since) vterm-ai-dashboard-stale-after))))
+         (equal (agent-monitor-session-status session) "idle")
+         (> (- (float-time) since) agent-monitor-dashboard-stale-after))))
 
-(defun vterm-ai-dashboard--reply-lines (text)
+(defun agent-monitor-dashboard--reply-lines (text)
   "Return the display lines of reply TEXT without Markdown scaffolding."
   (let (lines)
     (dolist (line (split-string (or text "") "[\n\r]+"))
@@ -290,7 +291,7 @@ A session with no known start of the state is never stale."
           (push clean lines))))
     (nreverse lines)))
 
-(defun vterm-ai-dashboard--insert-field (label lines width max-lines)
+(defun agent-monitor-dashboard--insert-field (label lines width max-lines)
   "Insert LABEL and LINES wrapped to WIDTH, at most MAX-LINES screen lines.
 LINES is a string or a list of strings.  Cut text ends with an ellipsis."
   (let* ((indent (make-string (length label) ?\s))
@@ -300,117 +301,117 @@ LINES is a string or a list of strings.  Cut text ends with an ellipsis."
                    (list (replace-regexp-in-string "[\n\r]+" " " lines))))
          (wrapped (cl-mapcan
                    (lambda (line)
-                     (split-string (vterm-ai-dashboard--wrap-text line text-width)
+                     (split-string (agent-monitor-dashboard--wrap-text line text-width)
                                    "\n" t))
                    source))
          (shown (seq-take wrapped max-lines)))
     (when (and shown (> (length wrapped) max-lines))
       (setcar (last shown) (concat (car (last shown)) " …")))
-    (insert (propertize label 'face 'vterm-ai-label) (or (car shown) "") "\n")
+    (insert (propertize label 'face 'agent-monitor-label) (or (car shown) "") "\n")
     (dolist (line (cdr shown))
       (insert indent line "\n"))))
 
-(defun vterm-ai-dashboard--render-session (session width)
+(defun agent-monitor-dashboard--render-session (session width)
   "Render SESSION as a card into the current buffer.
 WIDTH is the available window width.  The card's shape follows
-`vterm-ai-dashboard--card-format'."
-  (let* ((shape (vterm-ai-dashboard--card-format session))
-         (status (vterm-ai-session-status session))
-         (has-buffer (vterm-ai-session-vterm-buffer session))
+`agent-monitor-dashboard--card-format'."
+  (let* ((shape (agent-monitor-dashboard--card-format session))
+         (status (agent-monitor-session-status session))
+         (has-buffer (agent-monitor-session-vterm-buffer session))
          (status-face (if has-buffer
-                          (vterm-ai-dashboard--status-face status)
-                        'vterm-ai-no-buffer))
-         (title (or (vterm-ai-session-title session) ""))
-         (cwd (abbreviate-file-name (or (vterm-ai-session-cwd session) "")))
-         (model (or (vterm-ai-session-model session) ""))
-         (mode-display (vterm-ai-dashboard--mode-display
-                        (vterm-ai-session-mode session)))
-         (prompt (or (vterm-ai-session-last-prompt session) ""))
-         (activity (vterm-ai-session-activity session))
-         (reply (vterm-ai-session-last-reply session))
+                          (agent-monitor-dashboard--status-face status)
+                        'agent-monitor-no-buffer))
+         (title (or (agent-monitor-session-title session) ""))
+         (cwd (abbreviate-file-name (or (agent-monitor-session-cwd session) "")))
+         (model (or (agent-monitor-session-model session) ""))
+         (mode-display (agent-monitor-dashboard--mode-display
+                        (agent-monitor-session-mode session)))
+         (prompt (or (agent-monitor-session-last-prompt session) ""))
+         (activity (agent-monitor-session-activity session))
+         (reply (agent-monitor-session-last-reply session))
          (start (point)))
     ;; Line 1: [STATUS ELAPSED] type: title {mode}
-    (insert (vterm-ai-dashboard--label-string
-             status (vterm-ai-session-state-since session) status-face)
+    (insert (agent-monitor-dashboard--label-string
+             status (agent-monitor-session-state-since session) status-face)
             " "
-            (propertize (or (vterm-ai-session-type session) "") 'face 'vterm-ai-label)
+            (propertize (or (agent-monitor-session-type session) "") 'face 'agent-monitor-label)
             ": "
             (propertize (if (string-empty-p title)
-                            (or (vterm-ai-session-name session) "")
+                            (or (agent-monitor-session-name session) "")
                           title)
-                        'face 'vterm-ai-session-name)
+                        'face 'agent-monitor-session-name)
             ;; A non-default permission mode must stay visible in every shape.
             (if (and mode-display (not (eq shape 'full))
                      (not (equal mode-display "Default")))
-                (propertize (format " {%s}" mode-display) 'face 'vterm-ai-label)
+                (propertize (format " {%s}" mode-display) 'face 'agent-monitor-label)
               "")
             "\n")
     (pcase shape
       ('full
-       (insert (propertize "Path: " 'face 'vterm-ai-label) cwd "\n")
+       (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
        (unless (string-empty-p model)
-         (insert (propertize "Model: " 'face 'vterm-ai-label) model "\n"))
+         (insert (propertize "Model: " 'face 'agent-monitor-label) model "\n"))
        (when mode-display
-         (insert (propertize "Mode: " 'face 'vterm-ai-label) mode-display "\n"))
+         (insert (propertize "Mode: " 'face 'agent-monitor-label) mode-display "\n"))
        (when (and activity (not (string-empty-p activity)))
-         (vterm-ai-dashboard--insert-field "Now: " activity width 2))
+         (agent-monitor-dashboard--insert-field "Now: " activity width 2))
        (when (and reply (equal status "done"))
-         (vterm-ai-dashboard--insert-field
-          "Reply: " (vterm-ai-dashboard--reply-lines reply) width 3))
-       (vterm-ai-dashboard--insert-field
+         (agent-monitor-dashboard--insert-field
+          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3))
+       (agent-monitor-dashboard--insert-field
         "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width 3))
       ('detail
-       (insert (propertize "Path: " 'face 'vterm-ai-label) cwd "\n")
+       (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
        (when (and activity (not (string-empty-p activity))
                   (member status '("waiting" "error")))
-         (vterm-ai-dashboard--insert-field "Now: " activity width 2))
+         (agent-monitor-dashboard--insert-field "Now: " activity width 2))
        (when (and reply (equal status "done"))
-         (vterm-ai-dashboard--insert-field
-          "Reply: " (vterm-ai-dashboard--reply-lines reply) width 3))
+         (agent-monitor-dashboard--insert-field
+          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3))
        (unless (string-empty-p prompt)
-         (vterm-ai-dashboard--insert-field "Prompt: " prompt width 1)))
+         (agent-monitor-dashboard--insert-field "Prompt: " prompt width 1)))
       ('busy
        (when (and activity (not (string-empty-p activity)))
-         (vterm-ai-dashboard--insert-field "Now: " activity width 1))))
+         (agent-monitor-dashboard--insert-field "Now: " activity width 1))))
     ;; Subagents reported as OSC 7501 child records
-    (dolist (child (vterm-ai-session-children session))
-      (let* ((child-status (vterm-ai-data-osc-status (plist-get child :state)))
+    (dolist (child (agent-monitor-session-children session))
+      (let* ((child-status (agent-monitor-data-osc-status (plist-get child :state)))
              (label (or (plist-get child :title) (plist-get child :msg)
                         (plist-get child :id))))
         (insert "  └ "
-                (vterm-ai-dashboard--label-string
+                (agent-monitor-dashboard--label-string
                  child-status (plist-get child :since)
-                 (vterm-ai-dashboard--status-face child-status))
+                 (agent-monitor-dashboard--status-face child-status))
                 " "
                 (truncate-string-to-width label (max 1 (- width 20)) nil nil "…")
                 "\n")))
     ;; Tint the cards that want a look; existing foreground faces win.
     (let ((tint (pcase status
-                  ("waiting" 'vterm-ai-card-asking)
-                  ("done" 'vterm-ai-card-done))))
+                  ("waiting" 'agent-monitor-card-asking)
+                  ("done" 'agent-monitor-card-done))))
       (when tint
         (add-face-text-property start (point) tint t)))
     ;; Tag the entire region with the session
-    (put-text-property start (point) 'vterm-ai-session session)))
+    (put-text-property start (point) 'agent-monitor-session session)))
 
-(defun vterm-ai-dashboard--insert-keybinding-hint (sep-width)
+(defun agent-monitor-dashboard--insert-keybinding-hint (sep-width)
   "Insert the keybinding hint lines, underlined by a rule of SEP-WIDTH."
-  (dolist (row vterm-ai-dashboard--keybinding-hint)
+  (dolist (row agent-monitor-dashboard--keybinding-hint)
     (insert (propertize
              (mapconcat (lambda (kv)
-                          (concat (propertize (car kv) 'face 'vterm-ai-help-key)
+                          (concat (propertize (car kv) 'face 'agent-monitor-help-key)
                                   ":" (cdr kv)))
                         row
                         "  ")
-             'face 'vterm-ai-label)
+             'face 'agent-monitor-label)
             "\n"))
-  (insert (propertize (make-string sep-width ?─) 'face 'vterm-ai-separator)
+  (insert (propertize (make-string sep-width ?─) 'face 'agent-monitor-separator)
           "\n"))
 
-(defun vterm-ai-dashboard--render (sessions)
+(defun agent-monitor-dashboard--render (sessions)
   "Render all SESSIONS into the current buffer."
   (let* ((inhibit-read-only t)
-         (saved-session (vterm-ai-dashboard--session-at-point))
+         (saved-session (agent-monitor-dashboard--session-at-point))
          (saved-line (line-number-at-pos))
          (win (or (get-buffer-window (current-buffer)) (selected-window)))
          (width (window-width win))
@@ -420,51 +421,51 @@ WIDTH is the available window width.  The card's shape follows
                                  (cons w (line-number-at-pos (window-start w))))
                                (get-buffer-window-list (current-buffer) nil t))))
     (erase-buffer)
-    (vterm-ai-dashboard--insert-keybinding-hint sep-width)
+    (agent-monitor-dashboard--insert-keybinding-hint sep-width)
     (if (null sessions)
         (insert (propertize "No active AI agent sessions found.\n"
-                            'face 'vterm-ai-label))
-      (let* ((stale (cl-remove-if-not #'vterm-ai-dashboard--stale-p sessions))
-             (shown (if vterm-ai-dashboard--show-stale
+                            'face 'agent-monitor-label))
+      (let* ((stale (cl-remove-if-not #'agent-monitor-dashboard--stale-p sessions))
+             (shown (if agent-monitor-dashboard--show-stale
                         sessions
-                      (cl-remove-if #'vterm-ai-dashboard--stale-p sessions)))
+                      (cl-remove-if #'agent-monitor-dashboard--stale-p sessions)))
              (prev-format nil))
         (dolist (session shown)
           ;; One-line cards in a row need no rule between them.
-          (let ((shape (vterm-ai-dashboard--card-format session)))
+          (let ((shape (agent-monitor-dashboard--card-format session)))
             (when (and prev-format
                        (not (and (eq shape 'line) (eq prev-format 'line))))
               (insert (propertize (make-string sep-width ?─)
-                                  'face 'vterm-ai-separator)
+                                  'face 'agent-monitor-separator)
                       "\n"))
             (setq prev-format shape))
           ;; A single malformed session (e.g. a provider surfacing an
           ;; unexpected value from its data source) must not blank out
           ;; the entire dashboard for every other session.
           (condition-case err
-              (vterm-ai-dashboard--render-session session width)
+              (agent-monitor-dashboard--render-session session width)
             (error
              (insert (propertize
                       (format "[ERROR] rendering session failed: %s\n"
                               (error-message-string err))
-                      'face 'vterm-ai-status-asking)))))
+                      'face 'agent-monitor-status-asking)))))
         ;; Sessions quiet for a long time collapse into one line.
         (when stale
           (insert (propertize
-                   (format (if vterm-ai-dashboard--show-stale
+                   (format (if agent-monitor-dashboard--show-stale
                                "… %d quiet idle shown (%dm+)  i:hide\n"
                              "… %d quiet idle hidden (%dm+)  i:show\n")
                            (length stale)
-                           (/ vterm-ai-dashboard-stale-after 60))
-                   'face 'vterm-ai-label)))))
+                           (/ agent-monitor-dashboard-stale-after 60))
+                   'face 'agent-monitor-label)))))
     ;; Restore cursor position
     (goto-char (point-min))
     (if saved-session
-        (let ((target-pid (vterm-ai-session-pid saved-session))
+        (let ((target-pid (agent-monitor-session-pid saved-session))
               found)
           (while (and (not found) (not (eobp)))
-            (let ((s (get-text-property (point) 'vterm-ai-session)))
-              (if (and s (equal (vterm-ai-session-pid s) target-pid))
+            (let ((s (get-text-property (point) 'agent-monitor-session)))
+              (if (and s (equal (agent-monitor-session-pid s) target-pid))
                   (setq found t)
                 (forward-line 1)))))
       (forward-line (1- (min saved-line (line-number-at-pos (point-max))))))
@@ -476,19 +477,19 @@ WIDTH is the available window width.  The card's shape follows
                           (point))
                         t))))
 
-(defun vterm-ai-dashboard--update-header (sessions)
+(defun agent-monitor-dashboard--update-header (sessions)
   "Update the header line based on SESSIONS."
   (let ((count-busy (cl-count-if
-                     (lambda (s) (equal (vterm-ai-session-status s) "busy"))
+                     (lambda (s) (equal (agent-monitor-session-status s) "busy"))
                      sessions))
         (count-idle (cl-count-if
-                     (lambda (s) (equal (vterm-ai-session-status s) "idle"))
+                     (lambda (s) (equal (agent-monitor-session-status s) "idle"))
                      sessions))
         (count-asking (cl-count-if
-                       (lambda (s) (equal (vterm-ai-session-status s) "waiting"))
+                       (lambda (s) (equal (agent-monitor-session-status s) "waiting"))
                        sessions))
         (count-done (cl-count-if
-                     (lambda (s) (equal (vterm-ai-session-status s) "done"))
+                     (lambda (s) (equal (agent-monitor-session-status s) "done"))
                      sessions))
         (count-total (length sessions)))
     (setq header-line-format
@@ -497,165 +498,165 @@ WIDTH is the available window width.  The card's shape follows
                  (base (if (> count-asking 0)
                            (format "%s | %s" counts
                                    (propertize (format "%d ASKING" count-asking)
-                                               'face 'vterm-ai-status-asking))
+                                               'face 'agent-monitor-status-asking))
                          counts)))
-            (format "%s  [%ds]" base vterm-ai-refresh-interval)))))
+            (format "%s  [%ds]" base agent-monitor-refresh-interval)))))
 
-(defun vterm-ai-dashboard--refresh ()
+(defun agent-monitor-dashboard--refresh ()
   "Refresh dashboard data asynchronously."
   (let ((dashboard-buf (current-buffer)))
-    (vterm-ai-data--collect-async
+    (agent-monitor-data--collect-async
      (lambda (sessions)
        (when (buffer-live-p dashboard-buf)
          (with-current-buffer dashboard-buf
-           (setq vterm-ai-dashboard--sessions
-                 (vterm-ai-dashboard--sort-sessions sessions))
-           (vterm-ai-dashboard--render vterm-ai-dashboard--sessions)
-           (vterm-ai-dashboard--update-header vterm-ai-dashboard--sessions)))))))
+           (setq agent-monitor-dashboard--sessions
+                 (agent-monitor-dashboard--sort-sessions sessions))
+           (agent-monitor-dashboard--render agent-monitor-dashboard--sessions)
+           (agent-monitor-dashboard--update-header agent-monitor-dashboard--sessions)))))))
 
-(defun vterm-ai-dashboard--relayout ()
+(defun agent-monitor-dashboard--relayout ()
   "Re-render the last collected sessions without re-collecting data.
 Used to keep the layout (e.g. separator width) in sync with the
 current window width when it changes."
-  (vterm-ai-dashboard--render vterm-ai-dashboard--sessions)
-  (vterm-ai-dashboard--update-header vterm-ai-dashboard--sessions))
+  (agent-monitor-dashboard--render agent-monitor-dashboard--sessions)
+  (agent-monitor-dashboard--update-header agent-monitor-dashboard--sessions))
 
-(defun vterm-ai-dashboard--refresh-if-alive ()
+(defun agent-monitor-dashboard--refresh-if-alive ()
   "Refresh dashboard if the buffer still exists."
-  (let ((buf (get-buffer "*vterm-ai*")))
+  (let ((buf (get-buffer "*agent-monitor*")))
     (if (and buf (buffer-live-p buf))
         (with-current-buffer buf
-          (vterm-ai-dashboard--refresh))
-      (vterm-ai-dashboard--stop-timer))))
+          (agent-monitor-dashboard--refresh))
+      (agent-monitor-dashboard--stop-timer))))
 
 ;;; --- OSC 7501 driven redraw ---
 
-(defun vterm-ai-dashboard--on-osc-change (buffer)
+(defun agent-monitor-dashboard--on-osc-change (buffer)
   "Schedule one redraw for a reported status change in vterm BUFFER."
-  (when (get-buffer "*vterm-ai*")
-    (unless (cl-some (lambda (s) (eq (vterm-ai-session-vterm-buffer s) buffer))
-                     vterm-ai-dashboard--sessions)
-      (setq vterm-ai-dashboard--osc-unknown-buffer t))
-    (unless (timerp vterm-ai-dashboard--osc-timer)
-      (setq vterm-ai-dashboard--osc-timer
-            (run-with-timer vterm-ai-dashboard-osc-debounce nil
-                            #'vterm-ai-dashboard--osc-redraw)))))
+  (when (get-buffer "*agent-monitor*")
+    (unless (cl-some (lambda (s) (eq (agent-monitor-session-vterm-buffer s) buffer))
+                     agent-monitor-dashboard--sessions)
+      (setq agent-monitor-dashboard--osc-unknown-buffer t))
+    (unless (timerp agent-monitor-dashboard--osc-timer)
+      (setq agent-monitor-dashboard--osc-timer
+            (run-with-timer agent-monitor-dashboard-osc-debounce nil
+                            #'agent-monitor-dashboard--osc-redraw)))))
 
-(defun vterm-ai-dashboard--osc-redraw ()
+(defun agent-monitor-dashboard--osc-redraw ()
   "Reapply OSC 7501 records to the displayed sessions and redraw.
 A change in a buffer that no session owns yet means a new agent, so
 also run a full collection to discover it."
-  (setq vterm-ai-dashboard--osc-timer nil)
-  (let ((buf (get-buffer "*vterm-ai*"))
-        (unknown vterm-ai-dashboard--osc-unknown-buffer))
-    (setq vterm-ai-dashboard--osc-unknown-buffer nil)
+  (setq agent-monitor-dashboard--osc-timer nil)
+  (let ((buf (get-buffer "*agent-monitor*"))
+        (unknown agent-monitor-dashboard--osc-unknown-buffer))
+    (setq agent-monitor-dashboard--osc-unknown-buffer nil)
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (if unknown
-            (vterm-ai-dashboard--refresh)
-          (dolist (session vterm-ai-dashboard--sessions)
-            (let ((before (vterm-ai-session-status session)))
-              (vterm-ai-data-apply-osc session)
+            (agent-monitor-dashboard--refresh)
+          (dolist (session agent-monitor-dashboard--sessions)
+            (let ((before (agent-monitor-session-status session)))
+              (agent-monitor-data-apply-osc session)
               ;; Just finished: read the reply now, not at the next collection.
-              (when (and (equal (vterm-ai-session-status session) "done")
+              (when (and (equal (agent-monitor-session-status session) "done")
                          (not (equal before "done")))
-                (vterm-ai-data-reenrich session)
-                (vterm-ai-dashboard--schedule-reply-recheck session))))
-          (setq vterm-ai-dashboard--sessions
-                (vterm-ai-dashboard--sort-sessions vterm-ai-dashboard--sessions))
-          (vterm-ai-dashboard--relayout))))))
+                (agent-monitor-data-reenrich session)
+                (agent-monitor-dashboard--schedule-reply-recheck session))))
+          (setq agent-monitor-dashboard--sessions
+                (agent-monitor-dashboard--sort-sessions agent-monitor-dashboard--sessions))
+          (agent-monitor-dashboard--relayout))))))
 
-(defun vterm-ai-dashboard--tick ()
+(defun agent-monitor-dashboard--tick ()
   "Advance elapsed times while the dashboard is on a visible frame."
-  (let ((buf (get-buffer "*vterm-ai*")))
+  (let ((buf (get-buffer "*agent-monitor*")))
     (if (not (buffer-live-p buf))
-        (vterm-ai-dashboard--stop-timer)
+        (agent-monitor-dashboard--stop-timer)
       (when (get-buffer-window buf 'visible)
         (with-current-buffer buf
-          (vterm-ai-dashboard--update-elapsed))))))
+          (agent-monitor-dashboard--update-elapsed))))))
 
-(defconst vterm-ai-dashboard--reply-recheck-delays '(1.5 4)
+(defconst agent-monitor-dashboard--reply-recheck-delays '(1.5 4)
   "Seconds after a session turns DONE at which its reply is read again.
 An agent may write its final reply after announcing DONE (Codex runs its
 Stop hooks first), so the read at the moment of DONE can miss it.")
 
-(defun vterm-ai-dashboard--schedule-reply-recheck (session)
+(defun agent-monitor-dashboard--schedule-reply-recheck (session)
   "Read SESSION's reply again a few seconds after it turned DONE."
-  (dolist (delay vterm-ai-dashboard--reply-recheck-delays)
-    (run-at-time delay nil #'vterm-ai-dashboard--recheck-reply session)))
+  (dolist (delay agent-monitor-dashboard--reply-recheck-delays)
+    (run-at-time delay nil #'agent-monitor-dashboard--recheck-reply session)))
 
-(defun vterm-ai-dashboard--recheck-reply (session)
+(defun agent-monitor-dashboard--recheck-reply (session)
   "Re-read SESSION if it is still a displayed DONE session; redraw on change."
-  (let ((buf (get-buffer "*vterm-ai*")))
+  (let ((buf (get-buffer "*agent-monitor*")))
     (when (and (buffer-live-p buf)
-               (memq session vterm-ai-dashboard--sessions)
-               (equal (vterm-ai-session-status session) "done"))
-      (let ((before (vterm-ai-session-last-reply session)))
-        (vterm-ai-data-reenrich session)
-        (unless (equal before (vterm-ai-session-last-reply session))
+               (memq session agent-monitor-dashboard--sessions)
+               (equal (agent-monitor-session-status session) "done"))
+      (let ((before (agent-monitor-session-last-reply session)))
+        (agent-monitor-data-reenrich session)
+        (unless (equal before (agent-monitor-session-last-reply session))
           (with-current-buffer buf
-            (vterm-ai-dashboard--relayout)))))))
+            (agent-monitor-dashboard--relayout)))))))
 
-(defun vterm-ai-dashboard--activity-tick ()
+(defun agent-monitor-dashboard--activity-tick ()
   "Re-read provider activity of BUSY/ASKING sessions; redraw if it changed.
 Codex reports no message over OSC and no state change between tools, so
 its hook record is the only way to follow it within a turn."
-  (let ((buf (get-buffer "*vterm-ai*")))
+  (let ((buf (get-buffer "*agent-monitor*")))
     (when (and (buffer-live-p buf) (get-buffer-window buf 'visible))
       (with-current-buffer buf
         (let (changed)
-          (dolist (session vterm-ai-dashboard--sessions)
-            (when (and (member (vterm-ai-session-status session) '("busy" "waiting"))
-                       (vterm-ai-data-has-activity-source-p session))
-              (let ((before (vterm-ai-session-activity session)))
-                (vterm-ai-data-apply-osc session)
-                (unless (equal before (vterm-ai-session-activity session))
+          (dolist (session agent-monitor-dashboard--sessions)
+            (when (and (member (agent-monitor-session-status session) '("busy" "waiting"))
+                       (agent-monitor-data-has-activity-source-p session))
+              (let ((before (agent-monitor-session-activity session)))
+                (agent-monitor-data-apply-osc session)
+                (unless (equal before (agent-monitor-session-activity session))
                   (setq changed t)))))
           (when changed
-            (vterm-ai-dashboard--relayout)))))))
+            (agent-monitor-dashboard--relayout)))))))
 
-(defun vterm-ai-dashboard--start-timer (interval)
+(defun agent-monitor-dashboard--start-timer (interval)
   "Start refresh timer with INTERVAL seconds."
-  (vterm-ai-dashboard--stop-timer)
-  (setq vterm-ai-dashboard--timer
-        (run-with-timer 0 interval #'vterm-ai-dashboard--refresh-if-alive))
-  (when vterm-ai-dashboard-activity-interval
-    (setq vterm-ai-dashboard--activity-timer
-          (run-with-timer vterm-ai-dashboard-activity-interval
-                          vterm-ai-dashboard-activity-interval
-                          #'vterm-ai-dashboard--activity-tick)))
-  (when vterm-ai-dashboard-tick-interval
-    (setq vterm-ai-dashboard--tick-timer
-          (run-with-timer vterm-ai-dashboard-tick-interval
-                          vterm-ai-dashboard-tick-interval
-                          #'vterm-ai-dashboard--tick)))
-  (add-hook 'vterm-ai-osc-change-functions #'vterm-ai-dashboard--on-osc-change))
+  (agent-monitor-dashboard--stop-timer)
+  (setq agent-monitor-dashboard--timer
+        (run-with-timer 0 interval #'agent-monitor-dashboard--refresh-if-alive))
+  (when agent-monitor-dashboard-activity-interval
+    (setq agent-monitor-dashboard--activity-timer
+          (run-with-timer agent-monitor-dashboard-activity-interval
+                          agent-monitor-dashboard-activity-interval
+                          #'agent-monitor-dashboard--activity-tick)))
+  (when agent-monitor-dashboard-tick-interval
+    (setq agent-monitor-dashboard--tick-timer
+          (run-with-timer agent-monitor-dashboard-tick-interval
+                          agent-monitor-dashboard-tick-interval
+                          #'agent-monitor-dashboard--tick)))
+  (add-hook 'agent-monitor-osc-change-functions #'agent-monitor-dashboard--on-osc-change))
 
-(defun vterm-ai-dashboard--stop-timer ()
+(defun agent-monitor-dashboard--stop-timer ()
   "Stop the refresh, tick, and pending OSC redraw timers."
-  (dolist (sym '(vterm-ai-dashboard--timer
-                 vterm-ai-dashboard--activity-timer
-                 vterm-ai-dashboard--tick-timer
-                 vterm-ai-dashboard--osc-timer))
+  (dolist (sym '(agent-monitor-dashboard--timer
+                 agent-monitor-dashboard--activity-timer
+                 agent-monitor-dashboard--tick-timer
+                 agent-monitor-dashboard--osc-timer))
     (when (timerp (symbol-value sym))
       (cancel-timer (symbol-value sym)))
     (set sym nil))
-  (remove-hook 'vterm-ai-osc-change-functions #'vterm-ai-dashboard--on-osc-change))
+  (remove-hook 'agent-monitor-osc-change-functions #'agent-monitor-dashboard--on-osc-change))
 
-(defun vterm-ai-goto-buffer ()
+(defun agent-monitor-goto-buffer ()
   "Switch to the vterm buffer for the session at point."
   (interactive)
-  (let* ((session (vterm-ai-dashboard--session-at-point))
-         (buf (and session (vterm-ai-session-vterm-buffer session))))
+  (let* ((session (agent-monitor-dashboard--session-at-point))
+         (buf (and session (agent-monitor-session-vterm-buffer session))))
     (if buf
         (switch-to-buffer buf)
       (message "No vterm buffer linked to this session"))))
 
-(defun vterm-ai-dashboard--usable-last-window (buf)
+(defun agent-monitor-dashboard--usable-last-window (buf)
   "Return the window that last showed BUF if `o' may display BUF there.
 The window must be live, not the selected (dashboard) window, on a
 visible frame, and not dedicated to another buffer."
-  (let ((win (vterm-ai-data-last-window buf)))
+  (let ((win (agent-monitor-data-last-window buf)))
     (and (window-live-p win)
          (not (eq win (selected-window)))
          (eq (frame-visible-p (window-frame win)) t)
@@ -663,16 +664,16 @@ visible frame, and not dedicated to another buffer."
              (eq (window-buffer win) buf))
          win)))
 
-(defun vterm-ai-goto-buffer-other-window ()
+(defun agent-monitor-goto-buffer-other-window ()
   "Open the vterm buffer for the session at point in another window.
 Use the window that last showed the buffer, as recorded by
-`vterm-ai-data--track-windows'.  When that window is gone or unusable,
+`agent-monitor-data--track-windows'.  When that window is gone or unusable,
 behave like `switch-to-buffer-other-window'."
   (interactive)
-  (let* ((session (vterm-ai-dashboard--session-at-point))
-         (buf (and session (vterm-ai-session-vterm-buffer session))))
+  (let* ((session (agent-monitor-dashboard--session-at-point))
+         (buf (and session (agent-monitor-session-vterm-buffer session))))
     (if buf
-        (let ((win (vterm-ai-dashboard--usable-last-window buf)))
+        (let ((win (agent-monitor-dashboard--usable-last-window buf)))
           (pop-to-buffer buf (if win
                                  `((display-buffer-in-previous-window)
                                    (previous-window . ,win)
@@ -680,25 +681,25 @@ behave like `switch-to-buffer-other-window'."
                                t)))
       (message "No vterm buffer linked to this session"))))
 
-(defun vterm-ai-open-dired ()
+(defun agent-monitor-open-dired ()
   "Open dired in the working directory of the session at point."
   (interactive)
-  (let ((session (vterm-ai-dashboard--session-at-point)))
+  (let ((session (agent-monitor-dashboard--session-at-point)))
     (if (not session)
         (message "No session at point")
-      (let ((dir (vterm-ai-session-cwd session)))
+      (let ((dir (agent-monitor-session-cwd session)))
         (if (and dir (file-directory-p dir))
             (dired dir)
           (message "Directory not found: %s" dir))))))
 
-(defun vterm-ai-show-detail ()
+(defun agent-monitor-show-detail ()
   "Show detailed transcript for the session at point."
   (interactive)
-  (let ((session (vterm-ai-dashboard--session-at-point)))
+  (let ((session (agent-monitor-dashboard--session-at-point)))
     (if (not session)
         (message "No session at point")
-      (let ((detail (vterm-ai-data--get-detail session))
-            (buf (get-buffer-create "*vterm-ai-detail*")))
+      (let ((detail (agent-monitor-data--get-detail session))
+            (buf (get-buffer-create "*agent-monitor-detail*")))
         (with-current-buffer buf
           (let ((inhibit-read-only t))
             (erase-buffer)
@@ -708,84 +709,84 @@ behave like `switch-to-buffer-other-window'."
           (local-set-key (kbd "q") (lambda () (interactive) (quit-window t))))
         (switch-to-buffer buf)))))
 
-(defun vterm-ai-next-session ()
+(defun agent-monitor-next-session ()
   "Move point to the next session."
   (interactive)
-  (let ((current (vterm-ai-dashboard--session-at-point))
+  (let ((current (agent-monitor-dashboard--session-at-point))
         found)
     (save-excursion
       (while (and (not found) (not (eobp)))
         (forward-line 1)
-        (let ((s (get-text-property (point) 'vterm-ai-session)))
+        (let ((s (get-text-property (point) 'agent-monitor-session)))
           (when (and s (not (eq s current)))
             (setq found (point))))))
     (when found (goto-char found))))
 
-(defun vterm-ai-prev-session ()
+(defun agent-monitor-prev-session ()
   "Move point to the previous session."
   (interactive)
-  (let ((current (vterm-ai-dashboard--session-at-point))
+  (let ((current (agent-monitor-dashboard--session-at-point))
         found)
     (save-excursion
       (while (and (not (bobp))
-                  (eq (get-text-property (point) 'vterm-ai-session) current))
+                  (eq (get-text-property (point) 'agent-monitor-session) current))
         (forward-line -1))
       (while (and (not (bobp))
-                  (not (get-text-property (point) 'vterm-ai-session)))
+                  (not (get-text-property (point) 'agent-monitor-session)))
         (forward-line -1))
-      (let ((prev (get-text-property (point) 'vterm-ai-session)))
+      (let ((prev (get-text-property (point) 'agent-monitor-session)))
         (when prev
           (while (and (not (bobp))
-                      (eq (get-text-property (point) 'vterm-ai-session) prev))
+                      (eq (get-text-property (point) 'agent-monitor-session) prev))
             (forward-line -1))
-          (unless (eq (get-text-property (point) 'vterm-ai-session) prev)
+          (unless (eq (get-text-property (point) 'agent-monitor-session) prev)
             (forward-line 1))
           (setq found (point)))))
     (when found (goto-char found))))
 
-(defvar vterm-ai-dashboard-mode-map
+(defvar agent-monitor-dashboard-mode-map
   (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'vterm-ai-goto-buffer)
-    (define-key map (kbd "o") #'vterm-ai-goto-buffer-other-window)
-    (define-key map (kbd "d") #'vterm-ai-open-dired)
-    (define-key map (kbd "D") #'vterm-ai-show-detail)
-    (define-key map (kbd "g") #'vterm-ai-dashboard-revert)
-    (define-key map (kbd "n") #'vterm-ai-next-session)
-    (define-key map (kbd "p") #'vterm-ai-prev-session)
-    (define-key map (kbd "i") #'vterm-ai-dashboard-toggle-quiet-idle)
-    (define-key map (kbd "v") #'vterm-ai-dashboard-toggle-compact)
-    (define-key map (kbd "R") #'vterm-ai-resume)
+    (define-key map (kbd "RET") #'agent-monitor-goto-buffer)
+    (define-key map (kbd "o") #'agent-monitor-goto-buffer-other-window)
+    (define-key map (kbd "d") #'agent-monitor-open-dired)
+    (define-key map (kbd "D") #'agent-monitor-show-detail)
+    (define-key map (kbd "g") #'agent-monitor-dashboard-revert)
+    (define-key map (kbd "n") #'agent-monitor-next-session)
+    (define-key map (kbd "p") #'agent-monitor-prev-session)
+    (define-key map (kbd "i") #'agent-monitor-dashboard-toggle-quiet-idle)
+    (define-key map (kbd "v") #'agent-monitor-dashboard-toggle-compact)
+    (define-key map (kbd "R") #'agent-monitor-resume)
     (define-key map (kbd "q") #'quit-window)
     map)
-  "Keymap for `vterm-ai-dashboard-mode'.")
+  "Keymap for `agent-monitor-dashboard-mode'.")
 
-(defun vterm-ai-dashboard-toggle-quiet-idle ()
+(defun agent-monitor-dashboard-toggle-quiet-idle ()
   "Show or hide sessions that have been IDLE for a long time."
   (interactive)
-  (setq vterm-ai-dashboard--show-stale (not vterm-ai-dashboard--show-stale))
-  (vterm-ai-dashboard--relayout))
+  (setq agent-monitor-dashboard--show-stale (not agent-monitor-dashboard--show-stale))
+  (agent-monitor-dashboard--relayout))
 
-(defun vterm-ai-dashboard-toggle-compact ()
+(defun agent-monitor-dashboard-toggle-compact ()
   "Switch this dashboard between the compact and the full card view."
   (interactive)
-  (setq-local vterm-ai-dashboard-compact (not vterm-ai-dashboard-compact))
-  (vterm-ai-dashboard--relayout))
+  (setq-local agent-monitor-dashboard-compact (not agent-monitor-dashboard-compact))
+  (agent-monitor-dashboard--relayout))
 
-(defun vterm-ai-dashboard-revert ()
+(defun agent-monitor-dashboard-revert ()
   "Manually refresh the dashboard."
   (interactive)
-  (vterm-ai-dashboard--refresh))
+  (agent-monitor-dashboard--refresh))
 
-(define-derived-mode vterm-ai-dashboard-mode special-mode "VtermAI"
-  "Major mode for the vterm-ai dashboard."
+(define-derived-mode agent-monitor-dashboard-mode special-mode "AgentMon"
+  "Major mode for the agent-monitor dashboard."
   ;; The buffer is regenerated, never edited; undo records would only pile up.
   (buffer-disable-undo)
   (setq-local revert-buffer-function
               (lambda (_ignore-auto _noconfirm)
-                (vterm-ai-dashboard--refresh)))
-  (add-hook 'kill-buffer-hook #'vterm-ai-dashboard--stop-timer nil t)
+                (agent-monitor-dashboard--refresh)))
+  (add-hook 'kill-buffer-hook #'agent-monitor-dashboard--stop-timer nil t)
   (add-hook 'window-configuration-change-hook
-            #'vterm-ai-dashboard--relayout nil t))
+            #'agent-monitor-dashboard--relayout nil t))
 
-(provide 'vterm-ai-dashboard)
-;;; vterm-ai-dashboard.el ends here
+(provide 'agent-monitor-dashboard)
+;;; agent-monitor-dashboard.el ends here

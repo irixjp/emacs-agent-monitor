@@ -1,4 +1,4 @@
-;;; vterm-ai-data.el --- Data collection for vterm-ai  -*- lexical-binding: t; -*-
+;;; agent-monitor-data.el --- Data collection for agent-monitor  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Common data layer: session struct, provider registry, process-tree
@@ -9,9 +9,9 @@
 
 (require 'cl-lib)
 (require 'json)
-(require 'vterm-ai-osc)
+(require 'agent-monitor-osc)
 
-(cl-defstruct vterm-ai-session
+(cl-defstruct agent-monitor-session
   type
   pid
   session-id
@@ -26,7 +26,7 @@
   last-prompt
   model
   mode
-  ;; Filled from OSC 7501 reports (see `vterm-ai-data-apply-osc').
+  ;; Filled from OSC 7501 reports (see `agent-monitor-data-apply-osc').
   activity
   blocked-kind
   children
@@ -38,29 +38,29 @@
 
 ;;; --- Provider registry ---
 
-(defvar vterm-ai-providers nil
+(defvar agent-monitor-providers nil
   "List of registered provider plists.
 Each plist has keys :name :get-sessions-async :enrich :detail.")
 
-(defun vterm-ai-register-provider (provider)
+(defun agent-monitor-register-provider (provider)
   "Register PROVIDER (a plist with :name :get-sessions-async :enrich :detail)."
-  (vterm-ai-unregister-provider (plist-get provider :name))
-  (push provider vterm-ai-providers))
+  (agent-monitor-unregister-provider (plist-get provider :name))
+  (push provider agent-monitor-providers))
 
-(defun vterm-ai-unregister-provider (name)
+(defun agent-monitor-unregister-provider (name)
   "Remove the provider named NAME from the registry."
-  (setq vterm-ai-providers
+  (setq agent-monitor-providers
         (cl-remove-if (lambda (p) (equal (plist-get p :name) name))
-                      vterm-ai-providers)))
+                      agent-monitor-providers)))
 
-(defun vterm-ai-data--find-provider (type)
+(defun agent-monitor-data--find-provider (type)
   "Find the provider plist for TYPE."
   (cl-find-if (lambda (p) (equal (plist-get p :name) type))
-              vterm-ai-providers))
+              agent-monitor-providers))
 
 ;;; --- Process tree & vterm matching ---
 
-(defun vterm-ai-data--get-ppid-table ()
+(defun agent-monitor-data--get-ppid-table ()
   "Return a hash table mapping PID -> PPID from `ps'."
   (let ((table (make-hash-table :test 'equal)))
     (with-temp-buffer
@@ -75,7 +75,7 @@ Each plist has keys :name :get-sessions-async :enrich :detail.")
         (forward-line 1)))
     table))
 
-(defun vterm-ai-data--get-vterm-buffers ()
+(defun agent-monitor-data--get-vterm-buffers ()
   "Return a hash table mapping shell-PID -> vterm buffer."
   (let ((table (make-hash-table :test 'equal)))
     (dolist (buf (buffer-list))
@@ -90,41 +90,41 @@ Each plist has keys :name :get-sessions-async :enrich :detail.")
 
 ;;; --- Last window that showed an agent's vterm buffer ---
 
-(defvar-local vterm-ai-data--last-window nil
+(defvar-local agent-monitor-data--last-window nil
   "Window that most recently showed this agent's vterm buffer.")
 
-(defun vterm-ai-data--on-window-buffer (window)
+(defun agent-monitor-data--on-window-buffer (window)
   "Remember WINDOW if it shows the current buffer.
 Run buffer-locally from `window-buffer-change-functions', which also
 calls it for windows the buffer was just removed from; skip those."
   (when (eq (window-buffer window) (current-buffer))
-    (setq vterm-ai-data--last-window window)))
+    (setq agent-monitor-data--last-window window)))
 
-(defun vterm-ai-data--on-window-selection (window)
+(defun agent-monitor-data--on-window-selection (window)
   "Remember WINDOW if it was just selected and shows the current buffer.
 Run buffer-locally from `window-selection-change-functions', which also
 calls it for the window that lost selection; skip that one."
   (when (eq window (frame-selected-window (window-frame window)))
-    (vterm-ai-data--on-window-buffer window)))
+    (agent-monitor-data--on-window-buffer window)))
 
-(defun vterm-ai-data--track-windows (buffer)
+(defun agent-monitor-data--track-windows (buffer)
   "Start recording the windows that show BUFFER, once per buffer.
 The hooks are buffer-local, so no other buffer is affected."
   (with-current-buffer buffer
-    (unless (local-variable-p 'vterm-ai-data--last-window)
-      (setq vterm-ai-data--last-window (get-buffer-window buffer))
+    (unless (local-variable-p 'agent-monitor-data--last-window)
+      (setq agent-monitor-data--last-window (get-buffer-window buffer))
       (add-hook 'window-buffer-change-functions
-                #'vterm-ai-data--on-window-buffer nil t)
+                #'agent-monitor-data--on-window-buffer nil t)
       (add-hook 'window-selection-change-functions
-                #'vterm-ai-data--on-window-selection nil t))))
+                #'agent-monitor-data--on-window-selection nil t))))
 
-(defun vterm-ai-data-last-window (buffer)
+(defun agent-monitor-data-last-window (buffer)
   "Return the window that most recently showed BUFFER, or nil.
 The window may since have been deleted; check `window-live-p'."
   (and (buffer-live-p buffer)
-       (buffer-local-value 'vterm-ai-data--last-window buffer)))
+       (buffer-local-value 'agent-monitor-data--last-window buffer)))
 
-(defun vterm-ai-data--find-vterm-buffer (agent-pid ppid-table vterm-table)
+(defun agent-monitor-data--find-vterm-buffer (agent-pid ppid-table vterm-table)
   "Walk PPID chain from AGENT-PID to find a matching vterm buffer."
   (let ((pid agent-pid)
         (max-depth 5)
@@ -142,34 +142,34 @@ The window may since have been deleted; check `window-live-p'."
 
 ;;; --- Async collect with generation control ---
 
-(defvar vterm-ai-data--collect-generation 0
+(defvar agent-monitor-data--collect-generation 0
   "Monotonically increasing counter.
 Incremented on each collect-async call.  Sentinels check their
 captured generation against this value and discard stale results.")
 
-(defvar vterm-ai-data--collect-processes nil
+(defvar agent-monitor-data--collect-processes nil
   "List of currently running async discovery processes.
 Killed when a new collect-async starts.")
 
-(defun vterm-ai-data--kill-pending ()
+(defun agent-monitor-data--kill-pending ()
   "Kill all pending collection processes and their buffers."
-  (dolist (proc vterm-ai-data--collect-processes)
+  (dolist (proc agent-monitor-data--collect-processes)
     (when (process-live-p proc)
       (delete-process proc))
     (let ((buf (process-buffer proc)))
       (when (and buf (buffer-live-p buf))
         (kill-buffer buf))))
-  (setq vterm-ai-data--collect-processes nil))
+  (setq agent-monitor-data--collect-processes nil))
 
-(defun vterm-ai-data--collect-async (callback)
+(defun agent-monitor-data--collect-async (callback)
   "Collect sessions from all providers asynchronously.
 Call CALLBACK with the session list when all providers finish.
 If a previous collection is still running, kill it first.
 Stale results from killed processes are discarded via generation check."
-  (vterm-ai-data--kill-pending)
-  (cl-incf vterm-ai-data--collect-generation)
-  (let* ((my-gen vterm-ai-data--collect-generation)
-         (providers vterm-ai-providers)
+  (agent-monitor-data--kill-pending)
+  (cl-incf agent-monitor-data--collect-generation)
+  (let* ((my-gen agent-monitor-data--collect-generation)
+         (providers agent-monitor-providers)
          (pending (length providers))
          (all-results nil))
     (if (zerop pending)
@@ -180,34 +180,34 @@ Stale results from killed processes are discarded via generation check."
           (let ((proc
                  (funcall async-fn
                           (lambda (agents)
-                            (when (= my-gen vterm-ai-data--collect-generation)
+                            (when (= my-gen agent-monitor-data--collect-generation)
                               (push (cons type agents) all-results)
                               (cl-decf pending)
                               (when (zerop pending)
-                                (vterm-ai-data--finalize
+                                (agent-monitor-data--finalize
                                  all-results my-gen callback)))))))
             (cond
-             ((processp proc) (push proc vterm-ai-data--collect-processes))
+             ((processp proc) (push proc agent-monitor-data--collect-processes))
              ((listp proc)
               (dolist (p proc)
                 (when (processp p)
-                  (push p vterm-ai-data--collect-processes)))))))))))
+                  (push p agent-monitor-data--collect-processes)))))))))))
 
-(defun vterm-ai-data--finalize (all-results my-gen callback)
+(defun agent-monitor-data--finalize (all-results my-gen callback)
   "Build sessions from ALL-RESULTS and call CALLBACK.
 MY-GEN is checked against the current generation to discard stale data."
-  (when (= my-gen vterm-ai-data--collect-generation)
-    (let* ((ppid-table (vterm-ai-data--get-ppid-table))
-           (vterm-table (vterm-ai-data--get-vterm-buffers))
+  (when (= my-gen agent-monitor-data--collect-generation)
+    (let* ((ppid-table (agent-monitor-data--get-ppid-table))
+           (vterm-table (agent-monitor-data--get-vterm-buffers))
            sessions)
       (dolist (pair all-results)
         (let* ((type (car pair))
                (agents (cdr pair))
-               (provider (vterm-ai-data--find-provider type))
+               (provider (agent-monitor-data--find-provider type))
                (enrich-fn (and provider (plist-get provider :enrich))))
           (dolist (agent (or agents nil))
             (let* ((pid (alist-get 'pid agent))
-                   (session (make-vterm-ai-session
+                   (session (make-agent-monitor-session
                              :type type
                              :pid pid
                              :session-id (alist-get 'sessionId agent)
@@ -217,7 +217,7 @@ MY-GEN is checked against the current generation to discard stale data."
                              :started-at (alist-get 'startedAt agent)
                              :updated-at (alist-get 'updatedAt agent)
                              :status-source (alist-get 'statusSource agent)
-                             :vterm-buffer (vterm-ai-data--find-vterm-buffer
+                             :vterm-buffer (agent-monitor-data--find-vterm-buffer
                                             pid ppid-table vterm-table))))
               (when enrich-fn
                 ;; A single provider's enrich function throwing (e.g. on
@@ -226,23 +226,23 @@ MY-GEN is checked against the current generation to discard stale data."
                 (condition-case err
                     (funcall enrich-fn session)
                   (error
-                   (message "vterm-ai: %s enrich failed for %s: %s"
-                            type (vterm-ai-session-cwd session)
+                   (message "agent-monitor: %s enrich failed for %s: %s"
+                            type (agent-monitor-session-cwd session)
                             (error-message-string err)))))
-              (vterm-ai-data-apply-osc session)
-              (let ((buf (vterm-ai-session-vterm-buffer session)))
-                (when buf (vterm-ai-data--track-windows buf)))
+              (agent-monitor-data-apply-osc session)
+              (let ((buf (agent-monitor-session-vterm-buffer session)))
+                (when buf (agent-monitor-data--track-windows buf)))
               (push session sessions)))))
-      (setq vterm-ai-data--collect-processes nil)
+      (setq agent-monitor-data--collect-processes nil)
       (funcall callback (nreverse sessions)))))
 
 ;;; --- OSC 7501 overlay ---
 
-(defconst vterm-ai-data--osc-apps
+(defconst agent-monitor-data--osc-apps
   '(("claude" . "claude-code") ("codex" . "codex"))
   "Provider type -> the `app' its agent reports over OSC 7501.")
 
-(defun vterm-ai-data-osc-status (state)
+(defun agent-monitor-data-osc-status (state)
   "Map an OSC 7501 STATE to a dashboard status string."
   (pcase state
     ("working" "busy")
@@ -252,82 +252,82 @@ MY-GEN is checked against the current generation to discard stale data."
     ("error" "error")
     (_ "running")))
 
-(defun vterm-ai-data-provider-activity (session)
+(defun agent-monitor-data-provider-activity (session)
   "Return SESSION's activity from its provider's :activity function, or nil."
-  (let* ((provider (vterm-ai-data--find-provider (vterm-ai-session-type session)))
+  (let* ((provider (agent-monitor-data--find-provider (agent-monitor-session-type session)))
          (fn (and provider (plist-get provider :activity))))
     (when fn
       (condition-case nil
           (funcall fn session)
         (error nil)))))
 
-(defun vterm-ai-data-has-activity-source-p (session)
+(defun agent-monitor-data-has-activity-source-p (session)
   "Return non-nil if SESSION's provider supplies activity of its own."
-  (let ((provider (vterm-ai-data--find-provider (vterm-ai-session-type session))))
+  (let ((provider (agent-monitor-data--find-provider (agent-monitor-session-type session))))
     (and provider (plist-get provider :activity) t)))
 
-(defun vterm-ai-data-apply-osc (session)
+(defun agent-monitor-data-apply-osc (session)
   "Overlay the OSC 7501 report of SESSION's vterm buffer onto SESSION.
 Applied only when the reporting app matches the provider, so a buffer
 that switched agents, or a crashed agent that never cleared its record,
 cannot leak a stale state.  Safe to call repeatedly."
-  (let* ((buf (vterm-ai-session-vterm-buffer session))
-         (app (cdr (assoc (vterm-ai-session-type session) vterm-ai-data--osc-apps)))
-         (root (and app (vterm-ai-osc-state buf))))
+  (let* ((buf (agent-monitor-session-vterm-buffer session))
+         (app (cdr (assoc (agent-monitor-session-type session) agent-monitor-data--osc-apps)))
+         (root (and app (agent-monitor-osc-state buf))))
     (cond
      ((and root (equal (plist-get root :app) app))
-      (setf (vterm-ai-session-status session)
-            (vterm-ai-data-osc-status (plist-get root :state))
-            (vterm-ai-session-blocked-kind session) (plist-get root :kind)
-            (vterm-ai-session-state-since session) (plist-get root :since)
-            (vterm-ai-session-children session) (vterm-ai-osc-children buf)
-            (vterm-ai-session-status-source session) "osc")
+      (setf (agent-monitor-session-status session)
+            (agent-monitor-data-osc-status (plist-get root :state))
+            (agent-monitor-session-blocked-kind session) (plist-get root :kind)
+            (agent-monitor-session-state-since session) (plist-get root :since)
+            (agent-monitor-session-children session) (agent-monitor-osc-children buf)
+            (agent-monitor-session-status-source session) "osc")
       ;; Agents that report no message (Codex) may have a provider source.
-      (setf (vterm-ai-session-activity session)
+      (setf (agent-monitor-session-activity session)
             (or (plist-get root :msg)
-                (and (member (vterm-ai-session-status session) '("busy" "waiting"))
-                     (vterm-ai-data-provider-activity session)))))
+                (and (member (agent-monitor-session-status session) '("busy" "waiting"))
+                     (agent-monitor-data-provider-activity session)))))
      ;; The record was cleared (agent exiting) since the last collection.
-     ((equal (vterm-ai-session-status-source session) "osc")
-      (setf (vterm-ai-session-status session) "running"
-            (vterm-ai-session-activity session) nil
-            (vterm-ai-session-blocked-kind session) nil
-            (vterm-ai-session-state-since session) nil
-            (vterm-ai-session-children session) nil
-            (vterm-ai-session-status-source session) nil)))))
+     ((equal (agent-monitor-session-status-source session) "osc")
+      (setf (agent-monitor-session-status session) "running"
+            (agent-monitor-session-activity session) nil
+            (agent-monitor-session-blocked-kind session) nil
+            (agent-monitor-session-state-since session) nil
+            (agent-monitor-session-children session) nil
+            (agent-monitor-session-status-source session) nil)))))
 
-(defun vterm-ai-data-reenrich (session)
+(defun agent-monitor-data-reenrich (session)
   "Re-read SESSION's provider data, then overlay its OSC 7501 report.
 Used when a session reaches DONE so its last reply shows without waiting
 for the next collection.  Enrich may reset status from other sources,
 so the OSC overlay is applied again afterwards."
-  (let* ((provider (vterm-ai-data--find-provider (vterm-ai-session-type session)))
+  (let* ((provider (agent-monitor-data--find-provider (agent-monitor-session-type session)))
          (enrich-fn (and provider (plist-get provider :enrich))))
     (when enrich-fn
       (condition-case err
           (funcall enrich-fn session)
         (error
-         (message "vterm-ai: %s re-enrich failed: %s"
-                  (vterm-ai-session-type session) (error-message-string err)))))
-    (vterm-ai-data-apply-osc session)))
+         (message "agent-monitor: %s re-enrich failed: %s"
+                  (agent-monitor-session-type session) (error-message-string err)))))
+    (agent-monitor-data-apply-osc session)))
 
 ;;; --- Detail dispatch ---
 
-(defun vterm-ai-data--get-detail (session)
+(defun agent-monitor-data--get-detail (session)
   "Return detail string for SESSION by dispatching to its provider."
-  (let* ((type (vterm-ai-session-type session))
-         (provider (vterm-ai-data--find-provider type))
+  (let* ((type (agent-monitor-session-type session))
+         (provider (agent-monitor-data--find-provider type))
          (detail-fn (and provider (plist-get provider :detail))))
     (concat
      (format "Status source: %s\n"
-             (or (vterm-ai-session-status-source session) "none"))
+             (or (agent-monitor-session-status-source session) "none"))
      (if detail-fn
          (funcall detail-fn session)
        (format "No detail available for provider: %s" type))
-     (let ((reply (vterm-ai-session-last-reply session)))
+     (let ((reply (agent-monitor-session-last-reply session)))
        (if (and reply (not (string-empty-p reply)))
            (concat "\n--- Last Reply ---\n\n" reply "\n")
          "")))))
 
-(provide 'vterm-ai-data)
-;;; vterm-ai-data.el ends here
+(provide 'agent-monitor-data)
+;;; agent-monitor-data.el ends here

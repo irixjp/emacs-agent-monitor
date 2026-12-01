@@ -1,6 +1,6 @@
 # AGENTS.md
 
-vterm-ai は、vterm で動く AI コーディングエージェント（Claude Code、Codex、Cursor、OpenCode）の状態を 1 つのダッシュボードにまとめる Emacs パッケージです。
+agent-monitor は、vterm で動く AI コーディングエージェント（Claude Code、Codex、Cursor、OpenCode）の状態を 1 つのダッシュボードにまとめる Emacs パッケージです。
 ファイル構成と provider の仕組みは README.md の「Architecture」を参照してください。
 
 メンテナーは、このリポジトリを `load-path` に入れて、日常的に使っている Emacs から直接読み込んでいます。
@@ -20,7 +20,7 @@ vterm-ai は、vterm で動く AI コーディングエージェント（Claude 
     ```sh
     emacs -Q --batch -L . \
       --eval '(setq byte-compile-dest-file-function (lambda (_) (make-temp-file "vai" nil ".elc")))' \
-      -f batch-byte-compile vterm-ai-*.el
+      -f batch-byte-compile agent-monitor-*.el
     ```
 
 - 本物のエージェントのデータに書き込まない。
@@ -52,12 +52,12 @@ vterm-ai は、vterm で動く AI コーディングエージェント（Claude 
 
 ## 3. 互換性とコーディング規約
 
-- 対応する Emacs の下限は 27.1（`vterm-ai.el` の `Package-Requires`）。
+- 対応する Emacs の下限は 27.1（`agent-monitor.el` の `Package-Requires`）。
   - 27.1 にない関数は使わない。
   - 新しい Emacs で廃止予定になった書き方（`when-let` など）も避ける。
 - 全ファイルの 1 行目に `lexical-binding: t` を付ける。
 - 内部 API（`window--display-buffer` のような `--` 付きの関数）より、公開 API を優先する。
-- 内部の名前は `vterm-ai-<file>--` で、外部に公開する名前は `vterm-ai-<file>-` で始める。
+- 内部の名前は `agent-monitor-<file>--` で、外部に公開する名前は `agent-monitor-<file>-` で始める。
 - バイトコンパイルで警告を出さない。
 - キー割り当て、`defcustom`、利用者から見える挙動を変えたら、README.md も更新する。
 
@@ -73,7 +73,7 @@ batch モードの落とし穴：
 
 - 再描画が起きないので、`window-buffer-change-functions` などの window change hook は発火しない。テストでは hook を `run-hook-with-args` で直接呼び、実際の発火は 1 章の端末版で確かめる。
 - 名前が空白で始まるバッファは、`window-prev-buffers` に記録されない。ウインドウ履歴を使うテストでは、空白で始まらない名前にする。
-- `cl-defstruct` のアクセサはインライン化されるので、`cl-letf` で差し替えても効かない。本物の struct を `make-vterm-ai-session` で作って渡す。
+- `cl-defstruct` のアクセサはインライン化されるので、`cl-letf` で差し替えても効かない。本物の struct を `make-agent-monitor-session` で作って渡す。
 
 ## 5. コミット
 
@@ -94,11 +94,11 @@ batch モードの落とし穴：
 | 変更の種類 | 反映方法 |
 |---|---|
 | 関数（`defun`）だけ | 変えた関数ごとに、定義の中で `C-M-x`（`eval-defun`）を押す。または、変えたファイルごとに `M-x load-file` で読み直す。 |
-| 複数の関数、新しい変数や関数 | 変えたファイルごとに `M-x load-file`。依存されている側（`vterm-ai-data.el` など）から先に読む。 |
+| 複数の関数、新しい変数や関数 | 変えたファイルごとに `M-x load-file`。依存されている側（`agent-monitor-data.el` など）から先に読む。 |
 | 既存の `defvar` / `defcustom` の初期値 | `load-file` では上書きされない。その定義の中で `C-M-x` を押すと、新しい初期値になる。ただし `C-M-x` は、ユーザーが設定した値も上書きする。ユーザーが設定している `defcustom` なら、設定ファイルのその行も評価し直すよう案内する。`defface` も同様。 |
-| keymap（`vterm-ai-dashboard-mode-map` など） | `defvar` なので `load-file` では更新されない。keymap の定義の中で `C-M-x` を押してから、ダッシュボードを開き直す。 |
-| メジャーモードのセットアップ（バッファローカルな hook やタイマー） | ファイルを読み直したあと、`*vterm-ai*` を `C-x k` で閉じて `M-x vterm-ai` で開き直す。 |
-| グローバルなマイナーモード（`vterm-ai-osc-mode` など）の有効化処理 | ファイルを読み直したあと、モードを一度無効にしてから有効にし直す。 |
-| vterm バッファに一度だけ付ける設定（`vterm-ai-data--track-windows` など） | 付いた後のバッファには、新しい設定が反映されない。必要なら、何が反映されないかを報告で明記する。 |
+| keymap（`agent-monitor-dashboard-mode-map` など） | `defvar` なので `load-file` では更新されない。keymap の定義の中で `C-M-x` を押してから、ダッシュボードを開き直す。 |
+| メジャーモードのセットアップ（バッファローカルな hook やタイマー） | ファイルを読み直したあと、`*agent-monitor*` を `C-x k` で閉じて `M-x agent-monitor` で開き直す。 |
+| グローバルなマイナーモード（`agent-monitor-osc-mode` など）の有効化処理 | ファイルを読み直したあと、モードを一度無効にしてから有効にし直す。 |
+| vterm バッファに一度だけ付ける設定（`agent-monitor-data--track-windows` など） | 付いた後のバッファには、新しい設定が反映されない。必要なら、何が反映されないかを報告で明記する。 |
 
 再起動しないと反映できない変更なら、その理由を報告に書く。

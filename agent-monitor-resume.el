@@ -1,7 +1,7 @@
-;;; vterm-ai-resume.el --- Resume past agent sessions in vterm  -*- lexical-binding: t; -*-
+;;; agent-monitor-resume.el --- Resume past agent sessions in vterm  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; `vterm-ai-resume' lists recent Claude Code and Codex sessions from
+;; `agent-monitor-resume' lists recent Claude Code and Codex sessions from
 ;; every configured account (Claude config dir / CODEX_HOME), and
 ;; resumes the chosen one in a new vterm in its working directory,
 ;; launched with the command that account uses (for example a shell
@@ -14,53 +14,53 @@
 (require 'cl-lib)
 (require 'json)
 (require 'subr-x)
-(require 'vterm-ai-data)
+(require 'agent-monitor-data)
 
-(defvar vterm-ai-enabled-providers)
-(defvar vterm-ai-claude-config-dirs)
-(defvar vterm-ai-codex-homes)
-(defvar vterm-ai-dashboard--sessions)
-(declare-function vterm-ai--load-providers "vterm-ai")
-(declare-function vterm-ai-claude--transcript-path "vterm-ai-claude")
-(declare-function vterm-ai-codex--sqlite "vterm-ai-codex")
-(declare-function vterm-ai-codex--db-file "vterm-ai-codex")
+(defvar agent-monitor-enabled-providers)
+(defvar agent-monitor-claude-config-dirs)
+(defvar agent-monitor-codex-homes)
+(defvar agent-monitor-dashboard--sessions)
+(declare-function agent-monitor--load-providers "agent-monitor")
+(declare-function agent-monitor-claude--transcript-path "agent-monitor-claude")
+(declare-function agent-monitor-codex--sqlite "agent-monitor-codex")
+(declare-function agent-monitor-codex--db-file "agent-monitor-codex")
 (declare-function vterm-other-window "vterm")
 (declare-function vterm-send-string "vterm")
 (declare-function vterm-send-return "vterm")
 
-(defcustom vterm-ai-resume-commands
+(defcustom agent-monitor-resume-commands
   '(("~/.claude" . "claude")
     ("~/.codex" . "codex"))
   "Alist of (DIRECTORY . COMMAND) used to resume sessions.
-DIRECTORY is a Claude config dir (see `vterm-ai-claude-config-dirs') or
-a CODEX_HOME (see `vterm-ai-codex-homes').  COMMAND starts that agent
+DIRECTORY is a Claude config dir (see `agent-monitor-claude-config-dirs') or
+a CODEX_HOME (see `agent-monitor-codex-homes').  COMMAND starts that agent
 with that directory, for example a shell alias such as
 \"claude-personal\".  Sessions from directories missing here are not
 listed."
   :type '(alist :key-type directory :value-type string)
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defcustom vterm-ai-resume-days 30
+(defcustom agent-monitor-resume-days 30
   "Only sessions active within this many days are listed."
   :type 'integer
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
-(defcustom vterm-ai-resume-send-delay 1.0
+(defcustom agent-monitor-resume-send-delay 1.0
   "Seconds to wait after opening a vterm before typing the resume command."
   :type 'number
-  :group 'vterm-ai)
+  :group 'agent-monitor)
 
 ;;; --- Candidates ---
 
-(defun vterm-ai-resume--command-for (dir)
+(defun agent-monitor-resume--command-for (dir)
   "Return the resume command configured for DIR, or nil."
   (let ((target (file-name-as-directory (expand-file-name dir))))
     (cdr (cl-find-if (lambda (cell)
                        (equal (file-name-as-directory (expand-file-name (car cell)))
                               target))
-                     vterm-ai-resume-commands))))
+                     agent-monitor-resume-commands))))
 
-(defun vterm-ai-resume--account (dir)
+(defun agent-monitor-resume--account (dir)
   "Return a short account label for DIR, e.g. \"personal\" for ~/.claude_personal."
   (let ((base (file-name-nondirectory (directory-file-name (expand-file-name dir)))))
     (if (string-match "\\`\\.\\(?:claude\\|codex\\)_?\\(.*\\)\\'" base)
@@ -68,7 +68,7 @@ listed."
           (if (string-empty-p name) "default" name))
       base)))
 
-(defun vterm-ai-resume--claude-sessions (dir since)
+(defun agent-monitor-resume--claude-sessions (dir since)
   "Return Claude sessions of config DIR active after SINCE (epoch seconds).
 Read from DIR/history.jsonl, which logs each prompt with its session id,
 project directory, and time.  Each session is a plist with :agent :dir
@@ -107,20 +107,20 @@ are skipped."
     (let (result)
       (maphash
        (lambda (sid s)
-         (when (or (not (fboundp 'vterm-ai-claude--transcript-path))
-                   (let ((vterm-ai-claude-config-dirs (list dir)))
+         (when (or (not (fboundp 'agent-monitor-claude--transcript-path))
+                   (let ((agent-monitor-claude-config-dirs (list dir)))
                      (file-readable-p
-                      (vterm-ai-claude--transcript-path (plist-get s :cwd) sid))))
+                      (agent-monitor-claude--transcript-path (plist-get s :cwd) sid))))
            (push s result)))
        table)
       result)))
 
-(defun vterm-ai-resume--codex-sessions (home since)
+(defun agent-monitor-resume--codex-sessions (home since)
   "Return interactive Codex sessions of HOME updated after SINCE (epoch seconds).
-Each is a plist like those of `vterm-ai-resume--claude-sessions'."
-  (when (fboundp 'vterm-ai-codex--sqlite)
-    (let ((out (vterm-ai-codex--sqlite
-                (vterm-ai-codex--db-file home "state_5.sqlite")
+Each is a plist like those of `agent-monitor-resume--claude-sessions'."
+  (when (fboundp 'agent-monitor-codex--sqlite)
+    (let ((out (agent-monitor-codex--sqlite
+                (agent-monitor-codex--db-file home "state_5.sqlite")
                 (format "SELECT id, cwd, updated_at, replace(replace(COALESCE(name, title), char(10), ' '), char(9), ' ') FROM threads WHERE source = 'cli' AND archived = 0 AND updated_at > %d ORDER BY updated_at DESC;"
                         (floor since)))))
       (when out
@@ -134,33 +134,33 @@ Each is a plist like those of `vterm-ai-resume--claude-sessions'."
                                   :label (nth 3 parts)))))
                       (split-string out "\n" t)))))))
 
-(defun vterm-ai-resume--running-buffer (session)
+(defun agent-monitor-resume--running-buffer (session)
   "Return the vterm buffer where SESSION runs now, or nil.
 Uses the sessions last collected for the dashboard."
   (let ((live (cl-find-if
                (lambda (s)
-                 (and (equal (vterm-ai-session-type s) (plist-get session :agent))
-                      (equal (vterm-ai-session-session-id s) (plist-get session :id))))
-               (bound-and-true-p vterm-ai-dashboard--sessions))))
+                 (and (equal (agent-monitor-session-type s) (plist-get session :agent))
+                      (equal (agent-monitor-session-session-id s) (plist-get session :id))))
+               (bound-and-true-p agent-monitor-dashboard--sessions))))
     (and live
-         (buffer-live-p (vterm-ai-session-vterm-buffer live))
-         (vterm-ai-session-vterm-buffer live))))
+         (buffer-live-p (agent-monitor-session-vterm-buffer live))
+         (agent-monitor-session-vterm-buffer live))))
 
-(defun vterm-ai-resume--sessions ()
+(defun agent-monitor-resume--sessions ()
   "Return resumable sessions of every configured account, newest first."
-  (let ((since (- (float-time) (* 86400 vterm-ai-resume-days)))
+  (let ((since (- (float-time) (* 86400 agent-monitor-resume-days)))
         result)
-    (when (memq 'claude vterm-ai-enabled-providers)
-      (dolist (dir (bound-and-true-p vterm-ai-claude-config-dirs))
-        (when (vterm-ai-resume--command-for dir)
-          (setq result (nconc (vterm-ai-resume--claude-sessions dir since) result)))))
-    (when (memq 'codex vterm-ai-enabled-providers)
-      (dolist (home (bound-and-true-p vterm-ai-codex-homes))
-        (when (vterm-ai-resume--command-for home)
-          (setq result (nconc (vterm-ai-resume--codex-sessions home since) result)))))
+    (when (memq 'claude agent-monitor-enabled-providers)
+      (dolist (dir (bound-and-true-p agent-monitor-claude-config-dirs))
+        (when (agent-monitor-resume--command-for dir)
+          (setq result (nconc (agent-monitor-resume--claude-sessions dir since) result)))))
+    (when (memq 'codex agent-monitor-enabled-providers)
+      (dolist (home (bound-and-true-p agent-monitor-codex-homes))
+        (when (agent-monitor-resume--command-for home)
+          (setq result (nconc (agent-monitor-resume--codex-sessions home since) result)))))
     (sort result (lambda (a b) (> (plist-get a :time) (plist-get b :time))))))
 
-(defun vterm-ai-resume--shorten-path (path width)
+(defun agent-monitor-resume--shorten-path (path width)
   "Return PATH abbreviated to WIDTH columns, keeping its end (the project)."
   (let ((p (abbreviate-file-name path)))
     (if (<= (string-width p) width)
@@ -169,23 +169,23 @@ Uses the sessions last collected for the dashboard."
              (keep (max 0 (- width (string-width mark)))))
         (concat mark (substring p (- (length p) keep)))))))
 
-(defun vterm-ai-resume--candidate (session &optional account-width)
+(defun agent-monitor-resume--candidate (session &optional account-width)
   "Return the completion string for SESSION.
 ACCOUNT-WIDTH pads the account column so all candidates line up."
-  (let ((running (vterm-ai-resume--running-buffer session)))
+  (let ((running (agent-monitor-resume--running-buffer session)))
     (format (format "%%-%ds %%-6s %%-28s %%s  %%s%%s" (or account-width 12))
-            (format "[%s]" (vterm-ai-resume--account (plist-get session :dir)))
+            (format "[%s]" (agent-monitor-resume--account (plist-get session :dir)))
             (plist-get session :agent)
-            (vterm-ai-resume--shorten-path (plist-get session :cwd) 28)
+            (agent-monitor-resume--shorten-path (plist-get session :cwd) 28)
             (format-time-string "%m/%d %H:%M" (plist-get session :time))
-            (if running (propertize "(running) " 'face 'vterm-ai-status-busy) "")
+            (if running (propertize "(running) " 'face 'agent-monitor-status-busy) "")
             (truncate-string-to-width
              (replace-regexp-in-string "[\n\r\t]+" " " (or (plist-get session :label) ""))
              60 nil nil "…"))))
 
-(defun vterm-ai-resume--command (session)
+(defun agent-monitor-resume--command (session)
   "Return the shell command that resumes SESSION."
-  (let ((cmd (vterm-ai-resume--command-for (plist-get session :dir)))
+  (let ((cmd (agent-monitor-resume--command-for (plist-get session :dir)))
         (id (shell-quote-argument (plist-get session :id))))
     (if (equal (plist-get session :agent) "codex")
         (format "%s resume %s" cmd id)
@@ -194,24 +194,24 @@ ACCOUNT-WIDTH pads the account column so all candidates line up."
 ;;; --- Command ---
 
 ;;;###autoload
-(defun vterm-ai-resume ()
+(defun agent-monitor-resume ()
   "Pick a recent agent session from any account and resume it in vterm.
 A session already running in a vterm is shown there instead."
   (interactive)
-  (when (fboundp 'vterm-ai--load-providers)
-    (vterm-ai--load-providers))
-  (let* ((sessions (vterm-ai-resume--sessions))
+  (when (fboundp 'agent-monitor--load-providers)
+    (agent-monitor--load-providers))
+  (let* ((sessions (agent-monitor-resume--sessions))
          (account-width
           (apply #'max 0 (mapcar (lambda (s)
                                    (+ 2 (string-width
-                                         (vterm-ai-resume--account (plist-get s :dir)))))
+                                         (agent-monitor-resume--account (plist-get s :dir)))))
                                  sessions)))
          (table (mapcar (lambda (s)
-                          (cons (vterm-ai-resume--candidate s account-width) s))
+                          (cons (agent-monitor-resume--candidate s account-width) s))
                         sessions)))
     (unless table
-      (user-error "No resumable sessions in the last %d days (see `vterm-ai-resume-commands')"
-                  vterm-ai-resume-days))
+      (user-error "No resumable sessions in the last %d days (see `agent-monitor-resume-commands')"
+                  agent-monitor-resume-days))
     (let* ((choice (completing-read
                     "Resume session: "
                     (lambda (string pred action)
@@ -221,7 +221,7 @@ A session already running in a vterm is shown there instead."
                         (complete-with-action action table string pred)))
                     nil t))
            (session (cdr (assoc choice table)))
-           (running (and session (vterm-ai-resume--running-buffer session)))
+           (running (and session (agent-monitor-resume--running-buffer session)))
            (cwd (and session (plist-get session :cwd))))
       (cond
        ((null session) (user-error "No session selected"))
@@ -230,11 +230,11 @@ A session already running in a vterm is shown there instead."
         (user-error "Directory no longer exists: %s" cwd))
        (t
         (require 'vterm)
-        (let* ((command (vterm-ai-resume--command session))
+        (let* ((command (agent-monitor-resume--command session))
                (buf (let ((default-directory (file-name-as-directory cwd)))
                       (vterm-other-window t))))
           ;; Give the shell time to start so the typed command is not lost.
-          (run-at-time vterm-ai-resume-send-delay nil
+          (run-at-time agent-monitor-resume-send-delay nil
                        (lambda ()
                          (when (buffer-live-p buf)
                            (with-current-buffer buf
@@ -242,5 +242,5 @@ A session already running in a vterm is shown there instead."
                              (vterm-send-return)))))
           (message "Resuming: %s" command)))))))
 
-(provide 'vterm-ai-resume)
-;;; vterm-ai-resume.el ends here
+(provide 'agent-monitor-resume)
+;;; agent-monitor-resume.el ends here

@@ -1,4 +1,4 @@
-;;; vterm-ai-cursor.el --- Cursor provider for vterm-ai  -*- lexical-binding: t; -*-
+;;; agent-monitor-cursor.el --- Cursor provider for agent-monitor  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Implements the Cursor provider: async process detection via ps/lsof,
@@ -9,20 +9,20 @@
 
 (require 'cl-lib)
 (require 'json)
-(require 'vterm-ai-data)
+(require 'agent-monitor-data)
 
-(defvar vterm-ai-cursor--config-dir
+(defvar agent-monitor-cursor--config-dir
   (expand-file-name ".cursor" (getenv "HOME")))
 
 ;;; --- Async session discovery ---
 
-(defun vterm-ai-cursor--get-sessions-async (callback)
+(defun agent-monitor-cursor--get-sessions-async (callback)
   "Detect running Cursor agent processes asynchronously.
 Call CALLBACK with a list of alists containing pid and cwd.
 Return the process object for cancellation management."
-  (let ((buf (generate-new-buffer " *vterm-ai-cursor*")))
+  (let ((buf (generate-new-buffer " *agent-monitor-cursor*")))
     (make-process
-     :name "vterm-ai-cursor-detect"
+     :name "agent-monitor-cursor-detect"
      :buffer buf
      :command '("sh" "-c"
                 "ps -eo pid,command | grep 'cursor-agent' | grep -v 'worker-server' | grep -v grep | awk '{print $1}' | while read pid; do cwd=$(lsof -a -d cwd -p \"$pid\" -Fn 2>/dev/null | grep '^n/' | sed 's/^n//'); [ -n \"$cwd\" ] && echo \"$pid $cwd\"; done")
@@ -49,7 +49,7 @@ Return the process object for cancellation management."
 
 ;;; --- Status and title from vterm buffer name ---
 
-(defun vterm-ai-cursor--parse-buffer-name (name)
+(defun agent-monitor-cursor--parse-buffer-name (name)
   "Parse vterm buffer NAME for Cursor status and title.
 Return (status . title) or nil if not a Cursor status-indicator name."
   (cond
@@ -63,18 +63,18 @@ Return (status . title) or nil if not a Cursor status-indicator name."
 
 ;;; --- Chat index: CWD -> latest chat mapping ---
 
-(defvar vterm-ai-cursor--chat-index nil
+(defvar agent-monitor-cursor--chat-index nil
   "Hash table CWD -> (chat-dir title activity-mtime).
 Stores the most recently active chat per CWD.")
 
-(defvar vterm-ai-cursor--chat-title-index (make-hash-table :test 'equal)
+(defvar agent-monitor-cursor--chat-title-index (make-hash-table :test 'equal)
   "Hash table \"CWD\\ttitle\" -> (chat-dir title activity-mtime).
 Stores chats keyed by CWD + title for exact matching.")
 
-(defvar vterm-ai-cursor--chat-index-time nil
+(defvar agent-monitor-cursor--chat-index-time nil
   "Time when chat-index was last built.")
 
-(defun vterm-ai-cursor--activity-mtime (chat-dir)
+(defun agent-monitor-cursor--activity-mtime (chat-dir)
   "Return the mtime of the most recent user-activity file in CHAT-DIR.
 Prefers prompt_history.json (actual user input), falls back to meta.json."
   (let ((ph (expand-file-name "prompt_history.json" chat-dir)))
@@ -83,11 +83,11 @@ Prefers prompt_history.json (actual user input), falls back to meta.json."
       (file-attribute-modification-time
        (file-attributes (expand-file-name "meta.json" chat-dir))))))
 
-(defun vterm-ai-cursor--build-chat-index ()
+(defun agent-monitor-cursor--build-chat-index ()
   "Scan meta.json files to build chat indexes.
 Builds two indexes: by-cwd (newest by activity mtime) and
 by-title (CWD+title for exact matching via buffer name)."
-  (let ((chats-dir (expand-file-name "chats" vterm-ai-cursor--config-dir))
+  (let ((chats-dir (expand-file-name "chats" agent-monitor-cursor--config-dir))
         (by-cwd (make-hash-table :test 'equal))
         (by-title (make-hash-table :test 'equal)))
     (when (file-directory-p chats-dir)
@@ -106,7 +106,7 @@ by-title (CWD+title for exact matching via buffer name)."
                              (cwd (alist-get 'cwd meta))
                              (title (alist-get 'title meta))
                              (is-sub (eq (alist-get 'isSubagent meta) t))
-                             (act-mt (vterm-ai-cursor--activity-mtime chat-dir))
+                             (act-mt (agent-monitor-cursor--activity-mtime chat-dir))
                              (entry (list chat-dir title act-mt)))
                         (when (and cwd (not is-sub))
                           (let ((existing (gethash cwd by-cwd)))
@@ -117,33 +117,33 @@ by-title (CWD+title for exact matching via buffer name)."
                             (puthash (concat cwd "\t" title) entry
                                      by-title))))
                     (error nil)))))))))
-    (setq vterm-ai-cursor--chat-index by-cwd
-          vterm-ai-cursor--chat-title-index by-title
-          vterm-ai-cursor--chat-index-time (current-time))))
+    (setq agent-monitor-cursor--chat-index by-cwd
+          agent-monitor-cursor--chat-title-index by-title
+          agent-monitor-cursor--chat-index-time (current-time))))
 
-(defun vterm-ai-cursor--ensure-index ()
+(defun agent-monitor-cursor--ensure-index ()
   "Rebuild the chat index if older than 60 seconds."
-  (unless (and vterm-ai-cursor--chat-index
-               (hash-table-p vterm-ai-cursor--chat-title-index)
-               vterm-ai-cursor--chat-index-time
+  (unless (and agent-monitor-cursor--chat-index
+               (hash-table-p agent-monitor-cursor--chat-title-index)
+               agent-monitor-cursor--chat-index-time
                (< (float-time (time-subtract (current-time)
-                                             vterm-ai-cursor--chat-index-time))
+                                             agent-monitor-cursor--chat-index-time))
                   60))
-    (vterm-ai-cursor--build-chat-index)))
+    (agent-monitor-cursor--build-chat-index)))
 
-(defun vterm-ai-cursor--get-chat-for-cwd (cwd &optional buf-title)
+(defun agent-monitor-cursor--get-chat-for-cwd (cwd &optional buf-title)
   "Return (chat-dir title activity-mtime) for CWD, or nil.
 When BUF-TITLE is non-nil, try exact CWD+title match first.
 Falls back to the most recently active chat for CWD."
-  (vterm-ai-cursor--ensure-index)
+  (agent-monitor-cursor--ensure-index)
   (or (when (and buf-title (not (string-empty-p buf-title)))
         (gethash (concat cwd "\t" buf-title)
-                 vterm-ai-cursor--chat-title-index))
-      (gethash cwd vterm-ai-cursor--chat-index)))
+                 agent-monitor-cursor--chat-title-index))
+      (gethash cwd agent-monitor-cursor--chat-index)))
 
 ;;; --- Hex decode for store.db ---
 
-(defun vterm-ai-cursor--hex-decode (hex)
+(defun agent-monitor-cursor--hex-decode (hex)
   "Decode HEX string to UTF-8 text."
   (when (and hex (> (length hex) 0) (zerop (% (length hex) 2)))
     (decode-coding-string
@@ -155,7 +155,7 @@ Falls back to the most recently active chat for CWD."
 
 ;;; --- Store.db meta reader ---
 
-(defun vterm-ai-cursor--read-store-meta (chat-dir)
+(defun agent-monitor-cursor--read-store-meta (chat-dir)
   "Read model and mode from store.db in CHAT-DIR.
 The meta value is stored as hex-encoded JSON.
 Return alist with model and mode, or nil."
@@ -168,7 +168,7 @@ Return alist with model and mode, or nil."
           (when (and (zerop ret) (> (buffer-size) 0))
             (condition-case nil
                 (let* ((hex (string-trim (buffer-string)))
-                       (json-str (vterm-ai-cursor--hex-decode hex))
+                       (json-str (agent-monitor-cursor--hex-decode hex))
                        (data (and json-str
                                   (json-parse-string json-str
                                                      :object-type 'alist)))
@@ -180,7 +180,7 @@ Return alist with model and mode, or nil."
 
 ;;; --- Prompt history reader ---
 
-(defun vterm-ai-cursor--read-prompts (chat-dir)
+(defun agent-monitor-cursor--read-prompts (chat-dir)
   "Read all prompts from prompt_history.json in CHAT-DIR.
 Return a list of strings, or nil."
   (let ((file (expand-file-name "prompt_history.json" chat-dir)))
@@ -195,10 +195,10 @@ Return a list of strings, or nil."
 
 ;;; --- Enrich cache ---
 
-(defvar vterm-ai-cursor--enrich-cache (make-hash-table :test 'equal)
+(defvar agent-monitor-cursor--enrich-cache (make-hash-table :test 'equal)
   "Cache keyed by chat-dir.  Values: (mtime title model mode last-prompt).")
 
-(defun vterm-ai-cursor--newest-mtime (chat-dir)
+(defun agent-monitor-cursor--newest-mtime (chat-dir)
   "Return the newest mtime among data files in CHAT-DIR."
   (let (newest)
     (dolist (name '("meta.json" "prompt_history.json" "store.db" "store.db-wal"))
@@ -211,22 +211,22 @@ Return a list of strings, or nil."
 
 ;;; --- Enrich ---
 
-(defun vterm-ai-cursor-enrich (session)
+(defun agent-monitor-cursor-enrich (session)
   "Enrich SESSION with status from buffer name and data from Cursor files."
   (let (buf-title)
     ;; Status from buffer name (most accurate real-time source)
-    (let ((buf (vterm-ai-session-vterm-buffer session)))
+    (let ((buf (agent-monitor-session-vterm-buffer session)))
       (when (and buf (buffer-live-p buf))
-        (let ((parsed (vterm-ai-cursor--parse-buffer-name (buffer-name buf))))
+        (let ((parsed (agent-monitor-cursor--parse-buffer-name (buffer-name buf))))
           (when parsed
-            (setf (vterm-ai-session-status session) (car parsed))
+            (setf (agent-monitor-session-status session) (car parsed))
             (setq buf-title (cdr parsed))
             (when (string-match "\\`vterm: \\(.+\\)" buf-title)
               (setq buf-title (match-string 1 buf-title)))
             (when (string-match "\\`#[0-9]+ \\(.+\\)" buf-title)
               (setq buf-title (match-string 1 buf-title)))))))
     ;; Rich data from Cursor chat files
-    (let* ((cwd (vterm-ai-session-cwd session))
+    (let* ((cwd (agent-monitor-session-cwd session))
            ;; Strip " - <dirname>..." suffix from buf-title to get clean title
            (clean-title
             (when buf-title
@@ -237,52 +237,52 @@ Return a list of strings, or nil."
                                        buf-title))
                     (substring buf-title 0 (match-beginning 0))
                   buf-title))))
-           (chat-info (when cwd (vterm-ai-cursor--get-chat-for-cwd cwd clean-title))))
+           (chat-info (when cwd (agent-monitor-cursor--get-chat-for-cwd cwd clean-title))))
       (if chat-info
           (let* ((chat-dir (nth 0 chat-info))
                  (chat-uuid (file-name-nondirectory chat-dir))
-                 (mtime (vterm-ai-cursor--newest-mtime chat-dir))
-                 (cached (gethash chat-dir vterm-ai-cursor--enrich-cache)))
-            (setf (vterm-ai-session-session-id session) chat-uuid)
+                 (mtime (agent-monitor-cursor--newest-mtime chat-dir))
+                 (cached (gethash chat-dir agent-monitor-cursor--enrich-cache)))
+            (setf (agent-monitor-session-session-id session) chat-uuid)
             (if (and cached (equal (car cached) mtime))
                 (let ((data (cdr cached)))
-                  (setf (vterm-ai-session-title session) (nth 0 data))
-                  (setf (vterm-ai-session-model session) (nth 1 data))
-                  (setf (vterm-ai-session-mode session) (nth 2 data))
-                  (setf (vterm-ai-session-last-prompt session) (nth 3 data)))
+                  (setf (agent-monitor-session-title session) (nth 0 data))
+                  (setf (agent-monitor-session-model session) (nth 1 data))
+                  (setf (agent-monitor-session-mode session) (nth 2 data))
+                  (setf (agent-monitor-session-last-prompt session) (nth 3 data)))
               (let* ((title (or (nth 1 chat-info) ""))
-                     (store-meta (vterm-ai-cursor--read-store-meta chat-dir))
+                     (store-meta (agent-monitor-cursor--read-store-meta chat-dir))
                      (model (or (alist-get 'model store-meta) ""))
                      (mode (or (alist-get 'mode store-meta) ""))
                      (last-prompt "(not available)"))
-                (setf (vterm-ai-session-title session) title)
-                (setf (vterm-ai-session-model session) model)
-                (setf (vterm-ai-session-mode session) mode)
-                (setf (vterm-ai-session-last-prompt session) last-prompt)
+                (setf (agent-monitor-session-title session) title)
+                (setf (agent-monitor-session-model session) model)
+                (setf (agent-monitor-session-mode session) mode)
+                (setf (agent-monitor-session-last-prompt session) last-prompt)
                 (puthash chat-dir (cons mtime (list title model mode last-prompt))
-                         vterm-ai-cursor--enrich-cache))))
+                         agent-monitor-cursor--enrich-cache))))
         ;; No chat found — fall back to buffer name title
         (when buf-title
-          (setf (vterm-ai-session-title session) buf-title))
-        (setf (vterm-ai-session-last-prompt session) "(not available)")))))
+          (setf (agent-monitor-session-title session) buf-title))
+        (setf (agent-monitor-session-last-prompt session) "(not available)")))))
 
 ;;; --- Detail ---
 
-(defun vterm-ai-cursor-detail (session)
+(defun agent-monitor-cursor-detail (session)
   "Return a detailed string for SESSION with recent prompts."
-  (let* ((cwd (vterm-ai-session-cwd session))
-         (title (vterm-ai-session-title session))
-         (chat-info (when cwd (vterm-ai-cursor--get-chat-for-cwd cwd title)))
+  (let* ((cwd (agent-monitor-session-cwd session))
+         (title (agent-monitor-session-title session))
+         (chat-info (when cwd (agent-monitor-cursor--get-chat-for-cwd cwd title)))
          (chat-dir (and chat-info (nth 0 chat-info)))
-         (prompts (when chat-dir (vterm-ai-cursor--read-prompts chat-dir))))
+         (prompts (when chat-dir (agent-monitor-cursor--read-prompts chat-dir))))
     (with-temp-buffer
-      (insert (format "Session: %s\n" (or (vterm-ai-session-name session) "cursor")))
-      (insert (format "Status:  %s\n" (or (vterm-ai-session-status session) "unknown")))
+      (insert (format "Session: %s\n" (or (agent-monitor-session-name session) "cursor")))
+      (insert (format "Status:  %s\n" (or (agent-monitor-session-status session) "unknown")))
       (insert (format "CWD:     %s\n" (or cwd "N/A")))
-      (insert (format "Title:   %s\n" (or (vterm-ai-session-title session) "N/A")))
-      (insert (format "Model:   %s\n" (or (vterm-ai-session-model session) "N/A")))
-      (insert (format "Mode:    %s\n" (or (vterm-ai-session-mode session) "N/A")))
-      (insert (format "PID:     %d\n" (vterm-ai-session-pid session)))
+      (insert (format "Title:   %s\n" (or (agent-monitor-session-title session) "N/A")))
+      (insert (format "Model:   %s\n" (or (agent-monitor-session-model session) "N/A")))
+      (insert (format "Mode:    %s\n" (or (agent-monitor-session-mode session) "N/A")))
+      (insert (format "PID:     %d\n" (agent-monitor-session-pid session)))
       (insert "\n--- Recent Prompts ---\n\n")
       (if prompts
           (dolist (p prompts)
@@ -293,11 +293,11 @@ Return a list of strings, or nil."
 
 ;;; --- Auto-register ---
 
-(vterm-ai-register-provider
+(agent-monitor-register-provider
  '(:name "cursor"
-   :get-sessions-async vterm-ai-cursor--get-sessions-async
-   :enrich vterm-ai-cursor-enrich
-   :detail vterm-ai-cursor-detail))
+   :get-sessions-async agent-monitor-cursor--get-sessions-async
+   :enrich agent-monitor-cursor-enrich
+   :detail agent-monitor-cursor-detail))
 
-(provide 'vterm-ai-cursor)
-;;; vterm-ai-cursor.el ends here
+(provide 'agent-monitor-cursor)
+;;; agent-monitor-cursor.el ends here

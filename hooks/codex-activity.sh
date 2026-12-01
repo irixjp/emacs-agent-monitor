@@ -1,16 +1,16 @@
 #!/bin/sh
-# Codex hook for vterm-ai: record what the session is doing, for the dashboard's "Now:" line.
+# Codex hook for agent-monitor: record what the session is doing, for the dashboard's "Now:" line.
 #
 # Register it in $CODEX_HOME/hooks.json for UserPromptSubmit, PreToolUse,
 # PermissionRequest, Stop, Interrupt, and SessionEnd (see README.md), then
 # trust it once with /hooks in Codex.
 #
 # Writes one line, overwritten on every event, to
-#   ${CODEX_HOME:-~/.codex}/vterm-ai-activity/<session_id>
+#   ${CODEX_HOME:-~/.codex}/agent-monitor-activity/<session_id>
 # as
 #   <event>\t<epoch>\t<codex pid>\t<summary>
 # where the pid is the topmost `codex` process above this hook (the one
-# vterm-ai's Codex provider reports), and the summary is
+# agent-monitor's Codex provider reports), and the summary is
 #   PreToolUse         "Bash: <first line of the command>", "apply_patch: <files>",
 #                      or "<tool>: <path>" / "<tool>"
 #   PermissionRequest  "approve " + the same summary
@@ -25,7 +25,7 @@ ev=$(printf '%s' "$in" | jq -r '.hook_event_name // empty' 2>/dev/null)
 [ -n "$sid" ] && [ -n "$ev" ] || exit 0
 case "$sid" in */* | .*) exit 0 ;; esac
 
-dir="${CODEX_HOME:-$HOME/.codex}/vterm-ai-activity"
+dir="${CODEX_HOME:-$HOME/.codex}/agent-monitor-activity"
 file="$dir/$sid"
 
 if [ "$ev" = SessionEnd ]; then
@@ -49,7 +49,7 @@ summary=$(printf '%s' "$in" | jq -r '
   else "" end
 ' 2>/dev/null | tr '\t\r' '  ')
 
-# The topmost `codex` process above this hook, as vterm-ai's provider sees it.
+# The topmost `codex` process above this hook, as agent-monitor's provider sees it.
 pid=$PPID
 top=-
 while [ "${pid:-1}" -gt 1 ]; do
