@@ -207,7 +207,7 @@ Return (BUFFER REPLIES CHANGES)."
         (let ((claude (make-agent-monitor-session :type "claude" :status "running"
                                              :vterm-buffer buf))
               (codex (make-agent-monitor-session :type "codex" :status "idle"
-                                            :status-source "title" :vterm-buffer buf)))
+                                            :vterm-buffer buf)))
           (with-current-buffer buf
             (agent-monitor-osc-test--report
              (concat "state=blocked:app=claude-code:kind=permission:msg="
@@ -217,17 +217,17 @@ Return (BUFFER REPLIES CHANGES)."
           (should (equal (agent-monitor-session-status claude) "waiting"))
           (should (equal (agent-monitor-session-blocked-kind claude) "permission"))
           (should (equal (agent-monitor-session-activity claude) "approve Bash: ls"))
-          (should (equal (agent-monitor-session-status-source claude) "osc"))
-          ;; App mismatch: untouched.
+          (should (agent-monitor-session-reported claude))
+          ;; App mismatch: no report for this agent, so running.
           (agent-monitor-data-apply-osc codex)
-          (should (equal (agent-monitor-session-status codex) "idle"))
-          (should (equal (agent-monitor-session-status-source codex) "title"))
-          ;; Record cleared: an OSC-sourced session falls back to running.
+          (should (equal (agent-monitor-session-status codex) "running"))
+          (should-not (agent-monitor-session-reported codex))
+          ;; Record cleared: the session falls back to running.
           (with-current-buffer buf (agent-monitor-osc-test--report "state=clear"))
           (agent-monitor-data-apply-osc claude)
           (should (equal (agent-monitor-session-status claude) "running"))
           (should (null (agent-monitor-session-activity claude)))
-          (should (null (agent-monitor-session-status-source claude))))
+          (should-not (agent-monitor-session-reported claude)))
       (kill-buffer buf))))
 
 (ert-deftest agent-monitor-osc-test-status-map ()

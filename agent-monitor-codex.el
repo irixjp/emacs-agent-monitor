@@ -1,13 +1,16 @@
-;;; agent-monitor-codex.el --- Codex provider for agent-monitor  -*- lexical-binding: t; -*-
+;;; agent-monitor-codex.el --- Codex sessions for agent-monitor  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Implements the Codex provider: async process detection via ps/lsof
-;; and SQLite-based session info retrieval.
+;; Fills in a Codex session found in a vterm buffer.  Title, model,
+;; and prompts come from Codex's SQLite databases, opened read-only,
+;; the last reply from the rollout file, and what Codex is doing from
+;; the record hooks/codex-activity.sh writes.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'json)
+(require 'subr-x)
 (require 'agent-monitor-data)
 
 (defcustom agent-monitor-codex-homes '("~/.codex")
@@ -58,148 +61,35 @@ Return the trimmed output, or nil on failure or empty output."
   "Quote S as an SQL string literal."
   (concat "'" (replace-regexp-in-string "'" "''" s) "'"))
 
-;;; --- Async session discovery ---
-
-(defun agent-monitor-codex--get-sessions-async (callback)
-  "Detect running Codex processes asynchronously.
-Call CALLBACK with a list of alists containing pid and cwd.
-Return the process object for cancellation management."
-  (let ((buf (generate-new-buffer " *agent-monitor-codex*")))
-    (make-process
-     :name "agent-monitor-codex-detect"
-     :buffer buf
-     :command '("sh" "-c"
-                ;; Exclude processes with no controlling terminal (TTY
-                ;; "?"/"??"): these are background services such as the
-                ;; Codex app-server daemon, not interactive CLI sessions
-                ;; running in a vterm buffer.
-                "data=$(ps -eo pid,ppid,tty,comm | awk '$3 !~ /^\\?/ && $4 ~ /\\/codex$/ {print $1, $2}'); echo \"$data\" | awk '{if ($1!=\"\") {ppid[$1]=$2; is[$1]=1}} END{for (p in is) if (!(ppid[p] in is)) print p}' | while read pid; do cwd=$(lsof -a -d cwd -p \"$pid\" -F n 2>/dev/null | grep '^n/' | sed 's/^n//'); [ -n \"$cwd\" ] && echo \"$pid $cwd\"; done")
-     :sentinel
-     (lambda (proc _event)
-       (when (memq (process-status proc) '(exit signal))
-         (unwind-protect
-             (funcall callback
-                      (when (and (zerop (process-exit-status proc))
-                                 (buffer-live-p (process-buffer proc)))
-                        (with-current-buffer (process-buffer proc)
-                          (goto-char (point-min))
-                          (let (results)
-                            (while (not (eobp))
-                              (when (looking-at "\\([0-9]+\\) \\(.+\\)")
-                                (push `((pid . ,(string-to-number (match-string 1)))
-                                        (cwd . ,(match-string 2))
-                                        (status . "running"))
-                                      results))
-                              (forward-line 1))
-                            (nreverse results)))))
-           (when (buffer-live-p (process-buffer proc))
-             (kill-buffer (process-buffer proc)))))))))
-
-;;; --- Status from vterm buffer name ---
-
-(defconst agent-monitor-codex--spinner-re "[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]"
-  "Braille frames Codex puts in the default activity title while a task runs.")
-
-(defun agent-monitor-codex--buffer-title (name)
-  "Return the Codex terminal title inside vterm buffer NAME.
-Strips a \"vterm: \" prefix and a leading \"#N \" buffer disambiguator."
-  (let ((s (if (string-match "\\`vterm: \\(.+\\)" name)
-               (match-string 1 name)
-             name)))
-    (if (string-match "\\`#[0-9]+ \\(.+\\)" s)
-        (match-string 1 s)
-      s)))
-
-(defun agent-monitor-codex--status-word (segment)
-  "Return Ready/Working/Thinking/Starting/Waiting if SEGMENT is that run-state.
-A project name that is exactly one of those words is treated as the run-state."
-  (let ((s (string-trim
-            (replace-regexp-in-string agent-monitor-codex--spinner-re "" segment))))
-    (when (string-match
-           "\\`\\(?:codex[[:space:]]+\\)?\\(Ready\\|Working\\|Thinking\\|Starting\\|Waiting\\)\\(?:\\.\\.\\.\\)?\\'"
-           s)
-      (match-string 1 s))))
-
-(defun agent-monitor-codex--project-from-title (title)
-  "Return the last title segment of TITLE, dropping a bare status word."
-  (let* ((parts (split-string title " | " t "[ \t]+"))
-         (last (or (car (last parts)) ""))
-         (clean (string-trim
-                 (replace-regexp-in-string agent-monitor-codex--spinner-re "" last))))
-    (if (or (agent-monitor-codex--status-word clean)
-            (string-match-p "Action Required" clean))
-        ""
-      clean)))
-
-(defun agent-monitor-codex--run-state (title)
-  "Return (status . project) when TITLE contains a run-state segment."
-  (let (word)
-    (dolist (part (split-string title " | " t))
-      (setq word (or word (agent-monitor-codex--status-word part))))
-    (when word
-      (cons (if (equal word "Ready") "idle" "busy")
-            (agent-monitor-codex--project-from-title title)))))
-
-(defun agent-monitor-codex--parse-buffer-name (name)
-  "Parse vterm buffer NAME for Codex status and project name.
-Return (status . project), or nil when NAME is not a Codex title.
-
-The default title (no `terminal_title` config) is activity plus the
-project name: a braille spinner while a task runs, `Action Required`
-while blocked on the user, and the project name alone when idle.
-`run-state` words are recognized when that item is configured."
-  (let ((title (agent-monitor-codex--buffer-title name)))
-    (cond
-     ((or (string-empty-p (string-trim title))
-          (string-match-p "\\`\\*?vterminal\\(?:<[^>]+>\\)?\\*?\\'" title))
-      nil)
-     ((string-match-p "Action Required" title)
-      (cons "waiting" (agent-monitor-codex--project-from-title title)))
-     ((agent-monitor-codex--run-state title))
-     ((string-match-p agent-monitor-codex--spinner-re title)
-      (cons "busy" (agent-monitor-codex--project-from-title title)))
-     (t (cons "idle" (string-trim title))))))
-
-;;; --- Approval mode mapping ---
-
-(defun agent-monitor-codex--map-approval-mode (mode)
-  "Map Codex approval MODE to dashboard mode string."
-  (cond
-   ((equal mode "never") "plan")
-   ((equal mode "untrusted") "acceptEdits")
-   ((equal mode "on-request") "default")
-   (t (or mode ""))))
-
 ;;; --- Thread query ---
 
 (defvar agent-monitor-codex--enrich-cache (make-hash-table :test 'equal)
   "Cache keyed by cwd.
-Values: (mtime session-id title model mode last-prompt rollout).")
+Values: (mtime session-id title model last-prompt rollout).")
 
 (defun agent-monitor-codex--query-thread (cwd)
   "Find the most recent interactive Codex thread for CWD in every home.
 Only `cli' threads count: `exec' runs (such as codex-request) and
 subagent threads share the cwd but are not the session in the terminal.
-Return an alist with session-id, title, model, mode, first-user-message,
-and home, or nil."
+Return an alist with session-id, title, model, first-user-message,
+rollout, and home, or nil."
   (let (best best-updated)
     (dolist (home agent-monitor-codex-homes)
       (let ((out (agent-monitor-codex--sqlite
                   (agent-monitor-codex--db-file home agent-monitor-codex--state-db)
-                  (format "SELECT id, COALESCE(model, ''), COALESCE(name, title), approval_mode, replace(replace(first_user_message, char(10), ' '), char(9), ' '), updated_at, rollout_path FROM threads WHERE cwd = %s AND archived = 0 AND source = 'cli' ORDER BY updated_at DESC LIMIT 1;"
+                  (format "SELECT id, COALESCE(model, ''), COALESCE(name, title), replace(replace(first_user_message, char(10), ' '), char(9), ' '), updated_at, rollout_path FROM threads WHERE cwd = %s AND archived = 0 AND source = 'cli' ORDER BY updated_at DESC LIMIT 1;"
                           (agent-monitor-codex--sql-quote cwd)))))
         (when out
           (let ((parts (split-string (car (split-string out "\n")) "\t")))
-            (when (>= (length parts) 7)
-              (let ((updated (string-to-number (nth 5 parts))))
+            (when (>= (length parts) 6)
+              (let ((updated (string-to-number (nth 4 parts))))
                 (when (or (null best-updated) (> updated best-updated))
                   (setq best-updated updated
                         best `((session-id . ,(nth 0 parts))
                                (model . ,(nth 1 parts))
                                (title . ,(nth 2 parts))
-                               (mode . ,(agent-monitor-codex--map-approval-mode (nth 3 parts)))
-                               (first-user-message . ,(nth 4 parts))
-                               (rollout . ,(nth 6 parts))
+                               (first-user-message . ,(nth 3 parts))
+                               (rollout . ,(nth 5 parts))
                                (home . ,home))))))))))
     (when best
       (puthash (alist-get 'session-id best) (alist-get 'home best)
@@ -313,47 +203,35 @@ Return the message text, or nil."
     newest))
 
 (defun agent-monitor-codex-enrich (session)
-  "Enrich SESSION with status/title from buffer name and data from SQLite."
-  (let ((buf (agent-monitor-session-vterm-buffer session)))
-    (when (and buf (buffer-live-p buf))
-      (let ((parsed (agent-monitor-codex--parse-buffer-name (buffer-name buf))))
-        (when parsed
-          (setf (agent-monitor-session-status session) (car parsed))
-          (setf (agent-monitor-session-status-source session) "title")
-          (setf (agent-monitor-session-title session) (cdr parsed))))))
+  "Fill in SESSION from the newest interactive Codex thread in its cwd.
+The databases are queried again only when one of them changed."
   (let* ((cwd (agent-monitor-session-cwd session))
          (mtime (agent-monitor-codex--newest-mtime))
-         (cached (gethash cwd agent-monitor-codex--enrich-cache)))
-    (if (and cached mtime (equal (car cached) mtime))
-        (let ((data (cdr cached)))
-          (setf (agent-monitor-session-session-id session) (nth 0 data))
-          (setf (agent-monitor-session-title session) (nth 1 data))
-          (setf (agent-monitor-session-model session) (nth 2 data))
-          (setf (agent-monitor-session-mode session) (nth 3 data))
-          (setf (agent-monitor-session-last-prompt session) (nth 4 data))
-          (setf (agent-monitor-session-last-reply session)
-                (agent-monitor-codex--read-last-reply (nth 5 data))))
-      (let ((info (agent-monitor-codex--query-thread cwd)))
-        (if info
-            (let* ((sid (alist-get 'session-id info))
-                   (title (or (alist-get 'title info) ""))
-                   (model (or (alist-get 'model info) ""))
-                   (mode (or (alist-get 'mode info) ""))
-                   (last-prompt (or (agent-monitor-codex--query-last-prompt sid)
-                                    (alist-get 'first-user-message info)
-                                    ""))
-                   (rollout (alist-get 'rollout info)))
-              (setf (agent-monitor-session-session-id session) sid)
-              (setf (agent-monitor-session-title session) title)
-              (setf (agent-monitor-session-model session) model)
-              (setf (agent-monitor-session-mode session) mode)
-              (setf (agent-monitor-session-last-prompt session) last-prompt)
-              ;; Read on every enrich: the rollout changes without the DB mtime.
-              (setf (agent-monitor-session-last-reply session)
-                    (agent-monitor-codex--read-last-reply rollout))
-              (puthash cwd (cons mtime (list sid title model mode last-prompt rollout))
-                       agent-monitor-codex--enrich-cache))
-          (setf (agent-monitor-session-last-prompt session) "(not available)"))))))
+         (cached (and cwd (gethash cwd agent-monitor-codex--enrich-cache)))
+         (data (cond
+                ((null cwd) nil)
+                ((and cached mtime (equal (car cached) mtime)) (cdr cached))
+                (t
+                 (let ((info (agent-monitor-codex--query-thread cwd)))
+                   (when info
+                     (let* ((sid (alist-get 'session-id info))
+                            (data (list sid
+                                        (or (alist-get 'title info) "")
+                                        (or (alist-get 'model info) "")
+                                        (or (agent-monitor-codex--query-last-prompt sid)
+                                            (alist-get 'first-user-message info)
+                                            "")
+                                        (alist-get 'rollout info))))
+                       (puthash cwd (cons mtime data) agent-monitor-codex--enrich-cache)
+                       data)))))))
+    (when data
+      (setf (agent-monitor-session-session-id session) (nth 0 data)
+            (agent-monitor-session-title session) (nth 1 data)
+            (agent-monitor-session-model session) (nth 2 data)
+            (agent-monitor-session-last-prompt session) (nth 3 data)
+            ;; Read on every enrich: the rollout changes without the DB mtime.
+            (agent-monitor-session-last-reply session)
+            (agent-monitor-codex--read-last-reply (nth 4 data))))))
 
 ;;; --- Recent prompts for detail view ---
 
@@ -369,12 +247,11 @@ Return a list of message strings, most recent first.  LIMIT defaults to 10."
   (let* ((sid (agent-monitor-session-session-id session))
          (prompts (when sid (agent-monitor-codex--query-recent-prompts sid))))
     (with-temp-buffer
-      (insert (format "Session: %s\n" (or (agent-monitor-session-name session) "codex")))
+      (insert (format "Session: %s\n" (or sid "N/A")))
       (insert (format "Status:  %s\n" (or (agent-monitor-session-status session) "unknown")))
       (insert (format "CWD:     %s\n" (or (agent-monitor-session-cwd session) "N/A")))
       (insert (format "Title:   %s\n" (or (agent-monitor-session-title session) "N/A")))
       (insert (format "Model:   %s\n" (or (agent-monitor-session-model session) "N/A")))
-      (insert (format "Mode:    %s\n" (or (agent-monitor-session-mode session) "N/A")))
       (insert (format "PID:     %d\n" (agent-monitor-session-pid session)))
       (insert "\n--- Recent Prompts ---\n\n")
       (if prompts
@@ -383,15 +260,6 @@ Return a list of message strings, most recent first.  LIMIT defaults to 10."
                             (truncate-string-to-width p 200 nil nil "..."))))
         (insert "(no prompts found)\n"))
       (buffer-string))))
-
-;;; --- Auto-register ---
-
-(agent-monitor-register-provider
- '(:name "codex"
-   :get-sessions-async agent-monitor-codex--get-sessions-async
-   :enrich agent-monitor-codex-enrich
-   :detail agent-monitor-codex-detail
-   :activity agent-monitor-codex-activity))
 
 (provide 'agent-monitor-codex)
 ;;; agent-monitor-codex.el ends here

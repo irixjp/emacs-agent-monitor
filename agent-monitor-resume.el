@@ -16,11 +16,9 @@
 (require 'subr-x)
 (require 'agent-monitor-data)
 
-(defvar agent-monitor-enabled-providers)
 (defvar agent-monitor-claude-config-dirs)
 (defvar agent-monitor-codex-homes)
 (defvar agent-monitor-dashboard--sessions)
-(declare-function agent-monitor--load-providers "agent-monitor")
 (declare-function agent-monitor-claude--transcript-path "agent-monitor-claude")
 (declare-function agent-monitor-codex--sqlite "agent-monitor-codex")
 (declare-function agent-monitor-codex--db-file "agent-monitor-codex")
@@ -150,14 +148,12 @@ Uses the sessions last collected for the dashboard."
   "Return resumable sessions of every configured account, newest first."
   (let ((since (- (float-time) (* 86400 agent-monitor-resume-days)))
         result)
-    (when (memq 'claude agent-monitor-enabled-providers)
-      (dolist (dir (bound-and-true-p agent-monitor-claude-config-dirs))
-        (when (agent-monitor-resume--command-for dir)
-          (setq result (nconc (agent-monitor-resume--claude-sessions dir since) result)))))
-    (when (memq 'codex agent-monitor-enabled-providers)
-      (dolist (home (bound-and-true-p agent-monitor-codex-homes))
-        (when (agent-monitor-resume--command-for home)
-          (setq result (nconc (agent-monitor-resume--codex-sessions home since) result)))))
+    (dolist (dir (bound-and-true-p agent-monitor-claude-config-dirs))
+      (when (agent-monitor-resume--command-for dir)
+        (setq result (nconc (agent-monitor-resume--claude-sessions dir since) result))))
+    (dolist (home (bound-and-true-p agent-monitor-codex-homes))
+      (when (agent-monitor-resume--command-for home)
+        (setq result (nconc (agent-monitor-resume--codex-sessions home since) result))))
     (sort result (lambda (a b) (> (plist-get a :time) (plist-get b :time))))))
 
 (defun agent-monitor-resume--shorten-path (path width)
@@ -198,8 +194,8 @@ ACCOUNT-WIDTH pads the account column so all candidates line up."
   "Pick a recent agent session from any account and resume it in vterm.
 A session already running in a vterm is shown there instead."
   (interactive)
-  (when (fboundp 'agent-monitor--load-providers)
-    (agent-monitor--load-providers))
+  (require 'agent-monitor-claude)
+  (require 'agent-monitor-codex)
   (let* ((sessions (agent-monitor-resume--sessions))
          (account-width
           (apply #'max 0 (mapcar (lambda (s)

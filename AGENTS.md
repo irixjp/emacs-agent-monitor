@@ -1,7 +1,7 @@
 # AGENTS.md
 
-agent-monitor は、vterm で動く AI コーディングエージェント（Claude Code、Codex、Cursor、OpenCode）の状態を 1 つのダッシュボードにまとめる Emacs パッケージです。
-ファイル構成と provider の仕組みは README.md の「Architecture」を参照してください。
+agent-monitor は、vterm で動く AI コーディングエージェント（Claude Code、Codex）の状態を 1 つのダッシュボードにまとめる Emacs パッケージです。
+情報の集め方は README.md の「How it works」、ファイル構成は「Architecture」を参照してください。
 
 メンテナーは、このリポジトリを `load-path` に入れて、日常的に使っている Emacs から直接読み込んでいます。
 作業ツリーの変更は、メンテナーの Emacs にそのまま届きます。

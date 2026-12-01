@@ -62,7 +62,7 @@
   (let* ((now (float-time))
          (asking (make-agent-monitor-session
                   :type "claude" :pid 1 :status "waiting" :title "ask" :cwd "/tmp/a"
-                  :model "m" :mode "plan" :activity "approve Bash: rm x"
+                  :model "m" :activity "approve Bash: rm x"
                   :last-prompt "please clean" :state-since now))
          (done (make-agent-monitor-session
                 :type "claude" :pid 2 :status "done" :title "fin" :cwd "/tmp/d"
@@ -75,8 +75,8 @@
                 :type "claude" :pid 4 :status "idle" :title "rest" :cwd "/tmp/i"
                 :last-prompt "p" :state-since now))
          (text (agent-monitor-dashboard-test--render (list asking done busy idle))))
-    ;; ASKING: details, mode kept on the status line, one-line prompt, no Model line.
-    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask {Plan}\nPath: /tmp/a\nNow: approve Bash: rm x\nPrompt: please clean\n" text))
+    ;; ASKING: details, one-line prompt, no Model line.
+    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nNow: approve Bash: rm x\nPrompt: please clean\n" text))
     (should-not (string-match-p "^Model:" text))
     ;; DONE: Markdown scaffolding dropped from the reply.
     (should (string-match-p "\\[DONE 0:0[0-9]\\] claude: fin\nPath: /tmp/d\nReply: 結果\n       code\n       全部終わりました。 …\nPrompt: do it\n" text))

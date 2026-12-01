@@ -249,16 +249,6 @@ Sessions with the same status keep their relative order."
         (fill-region (point-min) (point-max)))
       (buffer-string))))
 
-(defun agent-monitor-dashboard--mode-display (mode)
-  "Return display string for permission MODE."
-  (cond
-   ((or (not (stringp mode)) (string-empty-p mode)) nil)
-   ((equal mode "plan") "Plan")
-   ((equal mode "acceptEdits") "Accept Edits")
-   ((equal mode "bypassPermissions") "YOLO")
-   ((equal mode "default") "Default")
-   (t mode)))
-
 (defun agent-monitor-dashboard--card-format (session)
   "Return how SESSION's card is drawn: `full', `detail', `busy', or `line'.
 In the compact view, cards that need a look (ASKING, DONE, ERROR) get
@@ -324,13 +314,11 @@ WIDTH is the available window width.  The card's shape follows
          (title (or (agent-monitor-session-title session) ""))
          (cwd (abbreviate-file-name (or (agent-monitor-session-cwd session) "")))
          (model (or (agent-monitor-session-model session) ""))
-         (mode-display (agent-monitor-dashboard--mode-display
-                        (agent-monitor-session-mode session)))
          (prompt (or (agent-monitor-session-last-prompt session) ""))
          (activity (agent-monitor-session-activity session))
          (reply (agent-monitor-session-last-reply session))
          (start (point)))
-    ;; Line 1: [STATUS ELAPSED] type: title {mode}
+    ;; Line 1: [STATUS ELAPSED] type: title
     (insert (agent-monitor-dashboard--label-string
              status (agent-monitor-session-state-since session) status-face)
             " "
@@ -340,19 +328,12 @@ WIDTH is the available window width.  The card's shape follows
                             (or (agent-monitor-session-name session) "")
                           title)
                         'face 'agent-monitor-session-name)
-            ;; A non-default permission mode must stay visible in every shape.
-            (if (and mode-display (not (eq shape 'full))
-                     (not (equal mode-display "Default")))
-                (propertize (format " {%s}" mode-display) 'face 'agent-monitor-label)
-              "")
             "\n")
     (pcase shape
       ('full
        (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
        (unless (string-empty-p model)
          (insert (propertize "Model: " 'face 'agent-monitor-label) model "\n"))
-       (when mode-display
-         (insert (propertize "Mode: " 'face 'agent-monitor-label) mode-display "\n"))
        (when (and activity (not (string-empty-p activity)))
          (agent-monitor-dashboard--insert-field "Now: " activity width 2))
        (when (and reply (equal status "done"))
@@ -544,8 +525,11 @@ current window width when it changes."
 
 (defun agent-monitor-dashboard--osc-redraw ()
   "Reapply OSC 7501 records to the displayed sessions and redraw.
-A change in a buffer that no session owns yet means a new agent, so
-also run a full collection to discover it."
+A session whose status changed has its agent data read again at once
+and a few seconds later, so a prompt just sent, a title written after
+it, or a reply written after DONE shows without waiting for the next
+collection.  A change in a buffer that no session owns yet means a new
+agent, so run a full collection to discover it."
   (setq agent-monitor-dashboard--osc-timer nil)
   (let ((buf (get-buffer "*agent-monitor*"))
         (unknown agent-monitor-dashboard--osc-unknown-buffer))
@@ -557,11 +541,9 @@ also run a full collection to discover it."
           (dolist (session agent-monitor-dashboard--sessions)
             (let ((before (agent-monitor-session-status session)))
               (agent-monitor-data-apply-osc session)
-              ;; Just finished: read the reply now, not at the next collection.
-              (when (and (equal (agent-monitor-session-status session) "done")
-                         (not (equal before "done")))
+              (unless (equal (agent-monitor-session-status session) before)
                 (agent-monitor-data-reenrich session)
-                (agent-monitor-dashboard--schedule-reply-recheck session))))
+                (agent-monitor-dashboard--schedule-recheck session))))
           (setq agent-monitor-dashboard--sessions
                 (agent-monitor-dashboard--sort-sessions agent-monitor-dashboard--sessions))
           (agent-monitor-dashboard--relayout))))))
@@ -575,26 +557,39 @@ also run a full collection to discover it."
         (with-current-buffer buf
           (agent-monitor-dashboard--update-elapsed))))))
 
-(defconst agent-monitor-dashboard--reply-recheck-delays '(1.5 4)
-  "Seconds after a session turns DONE at which its reply is read again.
-An agent may write its final reply after announcing DONE (Codex runs its
-Stop hooks first), so the read at the moment of DONE can miss it.")
+(defconst agent-monitor-dashboard--recheck-delays '(1.5 4)
+  "Seconds after a status change at which the session's data is read again.
+An agent writes some data a moment after it reports the change: Claude
+writes the title after the first prompt, and Codex runs its Stop hooks
+before the final reply.")
 
-(defun agent-monitor-dashboard--schedule-reply-recheck (session)
-  "Read SESSION's reply again a few seconds after it turned DONE."
-  (dolist (delay agent-monitor-dashboard--reply-recheck-delays)
-    (run-at-time delay nil #'agent-monitor-dashboard--recheck-reply session)))
+(defun agent-monitor-dashboard--schedule-recheck (session)
+  "Read SESSION's agent data again a few seconds from now."
+  (dolist (delay agent-monitor-dashboard--recheck-delays)
+    (run-at-time delay nil #'agent-monitor-dashboard--recheck session)))
 
-(defun agent-monitor-dashboard--recheck-reply (session)
-  "Re-read SESSION if it is still a displayed DONE session; redraw on change."
+(defun agent-monitor-dashboard--session-data (session)
+  "Return the fields of SESSION that its agent data fills in."
+  (list (agent-monitor-session-status session)
+        (agent-monitor-session-title session)
+        (agent-monitor-session-name session)
+        (agent-monitor-session-model session)
+        (agent-monitor-session-last-prompt session)
+        (agent-monitor-session-last-reply session)
+        (agent-monitor-session-activity session)))
+
+(defun agent-monitor-dashboard--recheck (session)
+  "Re-read SESSION if the dashboard still shows it; redraw on change."
   (let ((buf (get-buffer "*agent-monitor*")))
     (when (and (buffer-live-p buf)
-               (memq session agent-monitor-dashboard--sessions)
-               (equal (agent-monitor-session-status session) "done"))
-      (let ((before (agent-monitor-session-last-reply session)))
+               (with-current-buffer buf
+                 (memq session agent-monitor-dashboard--sessions)))
+      (let ((before (agent-monitor-dashboard--session-data session)))
         (agent-monitor-data-reenrich session)
-        (unless (equal before (agent-monitor-session-last-reply session))
+        (unless (equal before (agent-monitor-dashboard--session-data session))
           (with-current-buffer buf
+            (setq agent-monitor-dashboard--sessions
+                  (agent-monitor-dashboard--sort-sessions agent-monitor-dashboard--sessions))
             (agent-monitor-dashboard--relayout)))))))
 
 (defun agent-monitor-dashboard--activity-tick ()
