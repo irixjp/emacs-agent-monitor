@@ -15,7 +15,7 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 - Show what the agent is doing (`Now:`) and Claude subagents
 - Show session title, model name, working directory, last prompt, and last reply
 - Jump to the corresponding vterm buffer with `RET` / `o`
-- Asynchronous data collection — does not block Emacs
+- Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is Codex's `sqlite3`, which a collection runs only after its databases change
 
 ## Requirements
 
@@ -45,7 +45,8 @@ M-x agent-monitor
 ```
 
 This opens the `*agent-monitor*` dashboard buffer. Status changes show at
-once; new and ended agents are picked up every 30 seconds
+once. A new agent shows as soon as it reports its first status over OSC
+7501; otherwise new and ended agents are picked up every 30 seconds
 (`agent-monitor-refresh-interval`) or with `g`.
 
 ### Keybindings
@@ -115,7 +116,12 @@ The dashboard is meant to stay open in a small window, so by default
 model and the full reply are in the detail view (`D`). Sessions that have
 been `IDLE` longer than `agent-monitor-dashboard-stale-after` (30 minutes)
 collapse into one summary line; `i` shows them. `v` switches to the full
-cards, which show every field.
+cards, which show `Path:`, `Model:`, `Now:`, and `Prompt:` in every state
+(`Model:` and `Now:` when known).
+
+`Reply:` is shown only for `DONE`, in both views: it is the result of the
+turn that just ended. While an agent works or asks, the reply on record is
+from the previous turn, so it is left out.
 
 ### Configuration
 
@@ -133,6 +139,17 @@ cards, which show every field.
 
 ;; Collapse sessions IDLE for this many seconds, or nil to never (default: 1800)
 (setq agent-monitor-dashboard-stale-after 1800)
+
+;; Seconds to gather OSC 7501 status changes before one redraw (default: 0.3)
+(setq agent-monitor-dashboard-osc-debounce 0.3)
+
+;; Messages and titles reported over OSC 7501 longer than this are cut
+;; for display (default: 400)
+(setq agent-monitor-osc-text-max-length 400)
+
+;; Seconds to wait after opening a vterm before typing the resume
+;; command (default: 1.0)
+(setq agent-monitor-resume-send-delay 1.0)
 ```
 
 #### Several accounts
@@ -153,7 +170,7 @@ They default to `~/.claude` (or `$CLAUDE_CONFIG_DIR`) and `~/.codex`.
 | What | Where it comes from |
 |---|---|
 | Which agents run, and in which vterm | One `ps`: every `claude` / `codex` process whose ancestor is the shell of a live vterm buffer. Agents in other terminals are not listed. |
-| Working directory | Claude: `sessions/<pid>.json` in its config dir. Codex: `lsof`. |
+| Working directory | `lsof`. For Claude, the `cwd` in `sessions/<pid>.json` in its config dir takes precedence once the file exists. |
 | Status, Claude's `Now:`, subagents | OSC 7501 reports the agent sends to the terminal |
 | Title, model, last prompt, last reply | Claude: the JSONL transcript. Codex: `state_5.sqlite` and `thread_history_1.sqlite` (opened read-only), and the rollout file. |
 | Codex's `Now:` | The record written by `hooks/codex-activity.sh` (optional) |
