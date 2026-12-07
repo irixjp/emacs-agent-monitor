@@ -11,7 +11,7 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 ## Features
 
 - List the Claude Code and Codex sessions running in vterm buffers
-- Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state
+- Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
 - Show what the agent is doing (`Now:`) and Claude subagents
 - Show session title, model name, working directory, last prompt, and last reply
 - Jump to the corresponding vterm buffer with `RET` / `o`
@@ -208,6 +208,7 @@ What each agent sends (checked with Claude Code 2.1.330 and Codex 0.170.0):
 | Needs the probe answered | yes | no |
 | `Now:` text | what it is doing (`Writing foo.el`), what it waits for (`approve Bash: …`, `answer: Q? (A · B)`) | none (see below) |
 | Subagents | one child record each, shown under the session | none |
+| Progress (`[BUSY 40% …]`) | while `BUSY` or `ASKING` with a task list: the share of its tasks completed (read from the code of 2.1.337) | none (0.174.0) |
 | After Esc / a denied permission | `idle` right away | `idle` right away |
 
 | OSC 7501 state | Dashboard |

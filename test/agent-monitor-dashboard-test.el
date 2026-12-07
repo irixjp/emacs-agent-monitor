@@ -42,6 +42,25 @@
         (should (eq (get-text-property (point) 'agent-monitor-session) session))
         (should (eq (get-text-property (point) 'face) 'agent-monitor-no-buffer))))))
 
+(ert-deftest agent-monitor-dashboard-test-progress-in-label ()
+  (with-temp-buffer
+    (agent-monitor-dashboard-mode)
+    (agent-monitor-dashboard--render
+     (list (make-agent-monitor-session
+            :type "claude" :pid 1 :status "busy" :title "task" :cwd "/tmp"
+            :progress 40 :state-since (- (float-time) 5))))
+    (should (string-match-p "^\\[BUSY 40% 0:0[5-6]\\] claude: task" (buffer-string)))
+    ;; The elapsed-time update keeps the percentage.
+    (let ((inhibit-read-only t)
+          (pos (text-property-not-all (point-min) (point-max) 'agent-monitor-since nil)))
+      (put-text-property pos (next-single-property-change pos 'agent-monitor-since)
+                         'agent-monitor-since (- (float-time) 125)))
+    (agent-monitor-dashboard--update-elapsed)
+    (should (string-match-p "^\\[BUSY 40% 2:0[5-6]\\] claude: task" (buffer-string)))
+    ;; Without a time the label still shows it.
+    (should (equal (agent-monitor-dashboard--status-label "waiting" nil 100)
+                   "[ASKING 100%]"))))
+
 (ert-deftest agent-monitor-dashboard-test-labels-without-time-are-static ()
   (with-temp-buffer
     (agent-monitor-dashboard-mode)

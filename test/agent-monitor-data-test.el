@@ -142,6 +142,40 @@
       (kill-buffer vt)
       (kill-buffer dash))))
 
+(ert-deftest agent-monitor-data-test-apply-osc-progress ()
+  (let ((vt (generate-new-buffer "*vt-progress*")))
+    (unwind-protect
+        (let ((session (make-agent-monitor-session :type "claude" :pid 1
+                                                   :status "running" :vterm-buffer vt)))
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report
+             '(:id nil :state "working" :app "claude-code" :progress 40)))
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-progress session) 40))
+          ;; A change of the percentage alone is a change to redraw.
+          (with-current-buffer vt
+            (should (agent-monitor-osc--apply-report
+                     '(:id nil :state "working" :app "claude-code" :progress 60))))
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-progress session) 60))
+          ;; ASKING keeps it; a report without one clears it.
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report
+             '(:id nil :state "blocked" :kind "permission" :app "claude-code" :progress 60)))
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-progress session) 60))
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report '(:id nil :state "done" :app "claude-code")))
+          (agent-monitor-data-apply-osc session)
+          (should-not (agent-monitor-session-progress session))
+          ;; A report from another app does not apply.
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report
+             '(:id nil :state "working" :app "codex" :progress 10)))
+          (agent-monitor-data-apply-osc session)
+          (should-not (agent-monitor-session-progress session)))
+      (kill-buffer vt))))
+
 (ert-deftest agent-monitor-data-test-recheck-redraws-on-new-data ()
   (let ((dash (get-buffer-create "*agent-monitor*"))
         (session (make-agent-monitor-session :type "claude" :pid 1 :status "running"

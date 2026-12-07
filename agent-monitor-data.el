@@ -35,6 +35,8 @@
   ;; Filled from OSC 7501 reports (see `agent-monitor-data-apply-osc').
   activity
   blocked-kind
+  ;; Percent done (0-100) while BUSY or ASKING, when the agent reports it.
+  progress
   children
   state-since
   ;; Non-nil while an OSC 7501 report sets the status.
@@ -305,6 +307,7 @@ record, cannot leak a stale state.  Without a report the status is
         (let ((status (agent-monitor-data-osc-status (plist-get root :state))))
           (setf (agent-monitor-session-status session) status
                 (agent-monitor-session-blocked-kind session) (plist-get root :kind)
+                (agent-monitor-session-progress session) (plist-get root :progress)
                 (agent-monitor-session-state-since session) (plist-get root :since)
                 (agent-monitor-session-children session) (agent-monitor-osc-children buf)
                 (agent-monitor-session-reported session) t
@@ -315,6 +318,7 @@ record, cannot leak a stale state.  Without a report the status is
       (setf (agent-monitor-session-status session) "running"
             (agent-monitor-session-activity session) nil
             (agent-monitor-session-blocked-kind session) nil
+            (agent-monitor-session-progress session) nil
             (agent-monitor-session-state-since session) nil
             (agent-monitor-session-children session) nil
             (agent-monitor-session-reported session) nil))))

@@ -180,21 +180,25 @@ with any other status shown last."
           (format "%d:%02d:%02d" h m s)
         (format "%d:%02d" m s)))))
 
-(defun agent-monitor-dashboard--status-label (status since)
-  "Return \"[STATUS ELAPSED]\" text for STATUS that began at SINCE."
+(defun agent-monitor-dashboard--status-label (status since &optional progress)
+  "Return \"[STATUS PROGRESS% ELAPSED]\" text for STATUS that began at SINCE.
+PROGRESS, a percentage, is left out when nil."
   (let ((elapsed (agent-monitor-dashboard--format-elapsed since)))
-    (format "[%s%s]" (agent-monitor-dashboard--status-text status)
+    (format "[%s%s%s]" (agent-monitor-dashboard--status-text status)
+            (if progress (format " %d%%" progress) "")
             (if elapsed (concat " " elapsed) ""))))
 
-(defun agent-monitor-dashboard--label-string (status since face)
+(defun agent-monitor-dashboard--label-string (status since face &optional progress)
   "Return the status label for STATUS that began at SINCE, shown in FACE.
-A label with an elapsed time carries SINCE and STATUS as text properties
-so `agent-monitor-dashboard--update-elapsed' can rewrite it in place."
-  (let ((label (propertize (agent-monitor-dashboard--status-label status since)
+PROGRESS is the percentage done, or nil.  A label with an elapsed time
+carries SINCE, STATUS, and PROGRESS as text properties so
+`agent-monitor-dashboard--update-elapsed' can rewrite it in place."
+  (let ((label (propertize (agent-monitor-dashboard--status-label status since progress)
                            'face face)))
     (when since
       (add-text-properties 0 (length label)
-                           (list 'agent-monitor-since since 'agent-monitor-status status)
+                           (list 'agent-monitor-since since 'agent-monitor-status status
+                                 'agent-monitor-progress progress)
                            label))
     label))
 
@@ -210,7 +214,8 @@ nothing modifies nothing."
                         (point-max)))
                (new (agent-monitor-dashboard--status-label
                      (get-text-property pos 'agent-monitor-status)
-                     (get-text-property pos 'agent-monitor-since))))
+                     (get-text-property pos 'agent-monitor-since)
+                     (get-text-property pos 'agent-monitor-progress))))
           (if (string= new (buffer-substring-no-properties pos end))
               (setq pos end)
             (let ((props (text-properties-at pos)))
@@ -318,9 +323,10 @@ WIDTH is the available window width.  The card's shape follows
          (activity (agent-monitor-session-activity session))
          (reply (agent-monitor-session-last-reply session))
          (start (point)))
-    ;; Line 1: [STATUS ELAPSED] type: title
+    ;; Line 1: [STATUS PROGRESS% ELAPSED] type: title
     (insert (agent-monitor-dashboard--label-string
-             status (agent-monitor-session-state-since session) status-face)
+             status (agent-monitor-session-state-since session) status-face
+             (agent-monitor-session-progress session))
             " "
             (propertize (or (agent-monitor-session-type session) "") 'face 'agent-monitor-label)
             ": "
@@ -362,7 +368,8 @@ WIDTH is the available window width.  The card's shape follows
         (insert "  └ "
                 (agent-monitor-dashboard--label-string
                  child-status (plist-get child :since)
-                 (agent-monitor-dashboard--status-face child-status))
+                 (agent-monitor-dashboard--status-face child-status)
+                 (plist-get child :progress))
                 " "
                 (truncate-string-to-width label (max 1 (- width 20)) nil nil "…")
                 "\n")))
