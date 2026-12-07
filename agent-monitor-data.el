@@ -2,8 +2,8 @@
 
 ;;; Commentary:
 ;; Common data layer.  A collection lists the agents running in vterm
-;; buffers: one asynchronous `ps' finds every `claude' and `codex'
-;; process whose ancestor is the shell of a live vterm buffer, and one
+;; buffers: one asynchronous `ps' finds every `claude', `codex', and
+;; `agy' process whose ancestor is the shell of a live vterm buffer, and one
 ;; asynchronous `lsof' reads their working directories.  Each agent's
 ;; module then fills in title, model, prompt, and reply, and its status
 ;; comes from the OSC 7501 reports `agent-monitor-osc-mode' recorded in
@@ -20,6 +20,8 @@
 (declare-function agent-monitor-codex-enrich "agent-monitor-codex")
 (declare-function agent-monitor-codex-detail "agent-monitor-codex")
 (declare-function agent-monitor-codex-activity "agent-monitor-codex")
+(declare-function agent-monitor-agy-enrich "agent-monitor-agy")
+(declare-function agent-monitor-agy-detail "agent-monitor-agy")
 
 (cl-defstruct agent-monitor-session
   type
@@ -47,8 +49,14 @@
 ;;; --- Finding agents in vterm buffers ---
 
 (defconst agent-monitor-data--agent-programs
-  '(("claude" . "claude") ("codex" . "codex"))
+  '(("claude" . "claude") ("codex" . "codex") ("agy" . "agy"))
   "Program name -> session type.")
+
+(defconst agent-monitor-data--print-mode-re
+  "\\(?:\\`\\|[ \t]\\)\\(?:-p\\|--print\\|--prompt\\)\\(?:[ \t=]\\|\\'\\)"
+  "Matches the flags that run agy once without its terminal interface.
+Such a run (for example one a Claude in vterm starts) is not a session
+in the terminal.")
 
 (defconst agent-monitor-data--max-depth 8
   "How many parents to walk up from an agent to its vterm shell.")
@@ -68,11 +76,15 @@
 (defun agent-monitor-data--agent-type (args)
   "Return the session type of a process whose command line is ARGS, or nil.
 Claude rewrites its process title, so the program is read from the
-first word of ARGS rather than from the executable."
-  (let ((program (car (split-string (or args "")))))
-    (and program
-         (cdr (assoc (file-name-nondirectory program)
-                     agent-monitor-data--agent-programs)))))
+first word of ARGS rather than from the executable.  An agy run in
+print mode is not a session."
+  (let* ((program (car (split-string (or args ""))))
+         (type (and program
+                    (cdr (assoc (file-name-nondirectory program)
+                                agent-monitor-data--agent-programs)))))
+    (unless (and (equal type "agy")
+                 (string-match-p agent-monitor-data--print-mode-re args))
+      type)))
 
 (defun agent-monitor-data--parse-ps (output)
   "Parse `ps -A -o pid=,ppid=,args=' OUTPUT.
@@ -259,7 +271,8 @@ directory's last part, shown until the agent's data gives a title."
   (condition-case err
       (pcase (agent-monitor-session-type session)
         ("claude" (agent-monitor-claude-enrich session))
-        ("codex" (agent-monitor-codex-enrich session)))
+        ("codex" (agent-monitor-codex-enrich session))
+        ("agy" (agent-monitor-agy-enrich session)))
     (error
      (message "agent-monitor: %s enrich failed for %s: %s"
               (agent-monitor-session-type session)
@@ -281,7 +294,7 @@ Codex reports no message over OSC, so its hook record is used."
 ;;; --- OSC 7501 overlay ---
 
 (defconst agent-monitor-data--osc-apps
-  '(("claude" . "claude-code") ("codex" . "codex"))
+  '(("claude" . "claude-code") ("codex" . "codex") ("agy" . "antigravity"))
   "Session type -> the `app' its agent reports over OSC 7501.")
 
 (defun agent-monitor-data-osc-status (state)
@@ -338,6 +351,7 @@ record, cannot leak a stale state.  Without a report the status is
    (pcase (agent-monitor-session-type session)
      ("claude" (agent-monitor-claude-detail session))
      ("codex" (agent-monitor-codex-detail session))
+     ("agy" (agent-monitor-agy-detail session))
      (type (format "No detail available for %s" type)))
    (let ((reply (agent-monitor-session-last-reply session)))
      (if (and reply (not (string-empty-p reply)))

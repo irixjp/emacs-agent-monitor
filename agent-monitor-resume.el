@@ -1,8 +1,9 @@
 ;;; agent-monitor-resume.el --- Resume past agent sessions in vterm  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; `agent-monitor-resume' lists recent Claude Code and Codex sessions from
-;; every configured account (Claude config dir / CODEX_HOME), and
+;; `agent-monitor-resume' lists recent Claude Code, Codex, and agy
+;; sessions from every configured account (Claude config dir /
+;; CODEX_HOME / agy data dir), and
 ;; resumes the chosen one in a new vterm in its working directory,
 ;; launched with the command that account uses (for example a shell
 ;; alias that sets CLAUDE_CONFIG_DIR).  A session that is running in a
@@ -18,20 +19,25 @@
 
 (defvar agent-monitor-claude-config-dirs)
 (defvar agent-monitor-codex-homes)
+(defvar agent-monitor-agy-dirs)
 (defvar agent-monitor-dashboard--sessions)
 (declare-function agent-monitor-claude--transcript-path "agent-monitor-claude")
 (declare-function agent-monitor-codex--sqlite "agent-monitor-codex")
 (declare-function agent-monitor-codex--db-file "agent-monitor-codex")
+(declare-function agent-monitor-agy--conversations "agent-monitor-agy")
+(declare-function agent-monitor-agy--read-history "agent-monitor-agy")
 (declare-function vterm-other-window "vterm")
 (declare-function vterm-send-string "vterm")
 (declare-function vterm-send-return "vterm")
 
 (defcustom agent-monitor-resume-commands
   '(("~/.claude" . "claude")
-    ("~/.codex" . "codex"))
+    ("~/.codex" . "codex")
+    ("~/.gemini/antigravity-cli" . "agy"))
   "Alist of (DIRECTORY . COMMAND) used to resume sessions.
-DIRECTORY is a Claude config dir (see `agent-monitor-claude-config-dirs') or
-a CODEX_HOME (see `agent-monitor-codex-homes').  COMMAND starts that agent
+DIRECTORY is a Claude config dir (see `agent-monitor-claude-config-dirs'),
+a CODEX_HOME (see `agent-monitor-codex-homes'), or an agy data dir (see
+`agent-monitor-agy-dirs').  COMMAND starts that agent
 with that directory, for example a shell alias such as
 \"claude-personal\".  Sessions from directories missing here are not
 listed."
@@ -59,9 +65,10 @@ listed."
                      agent-monitor-resume-commands))))
 
 (defun agent-monitor-resume--account (dir)
-  "Return a short account label for DIR, e.g. \"personal\" for ~/.claude_personal."
+  "Return a short account label for DIR, e.g. \"personal\" for ~/.claude_personal.
+The default directory of each agent is \"default\"."
   (let ((base (file-name-nondirectory (directory-file-name (expand-file-name dir)))))
-    (if (string-match "\\`\\.\\(?:claude\\|codex\\)_?\\(.*\\)\\'" base)
+    (if (string-match "\\`\\(?:\\.claude\\|\\.codex\\|antigravity-cli\\)_?\\(.*\\)\\'" base)
         (let ((name (match-string 1 base)))
           (if (string-empty-p name) "default" name))
       base)))
@@ -132,6 +139,56 @@ Each is a plist like those of `agent-monitor-resume--claude-sessions'."
                                   :label (nth 3 parts)))))
                       (split-string out "\n" t)))))))
 
+(defconst agent-monitor-resume--agy-input-slack 5
+  "Seconds a prompt in agy's history.jsonl and the last prompt time in
+its conversation_summaries.db may differ and still be the same prompt.")
+
+(defun agent-monitor-resume--agy-sessions (dir since)
+  "Return interactive agy sessions of DIR updated after SINCE (epoch seconds).
+Each is a plist like those of `agent-monitor-resume--claude-sessions'.
+A conversation counts as interactive when history.jsonl, which only
+the terminal interface writes, has a prompt of it; this leaves out
+print-mode runs such as agy-request.  agy logs the first prompt of a
+conversation without its id, so a prompt without one belongs to the
+conversation in the same directory whose last prompt was at that time.
+The label is the conversation's title, or its last prompt when it has
+none."
+  (when (fboundp 'agent-monitor-agy--conversations)
+    (let ((history (make-hash-table :test 'equal))
+          (convs (agent-monitor-agy--conversations dir since))
+          result)
+      (dolist (e (agent-monitor-agy--read-history dir))
+        (let ((id (or (plist-get e :id)
+                      (plist-get
+                       (cl-find-if
+                        (lambda (c)
+                          (and (equal (plist-get c :cwd) (plist-get e :cwd))
+                               (<= (abs (- (plist-get c :input-time) (plist-get e :time)))
+                                   agent-monitor-resume--agy-input-slack)))
+                        convs)
+                       :id))))
+          (when id
+            (let ((old (gethash id history)))
+              (puthash id
+                       (cons (max (plist-get e :time) (or (car old) 0))
+                             (if (or (plist-get e :slash)
+                                     (string-empty-p (plist-get e :text)))
+                                 (cdr old)
+                               (plist-get e :text)))
+                       history)))))
+      (dolist (c convs)
+        (let ((h (gethash (plist-get c :id) history))
+              (title (plist-get c :title)))
+          (when (and h (plist-get c :cwd))
+            (push (list :agent "agy" :dir dir :id (plist-get c :id)
+                        :cwd (plist-get c :cwd)
+                        :time (max (plist-get c :time) (car h))
+                        :label (if (string-empty-p title)
+                                   (or (cdr h) (plist-get c :preview))
+                                 title))
+                  result))))
+      result)))
+
 (defun agent-monitor-resume--running-buffer (session)
   "Return the vterm buffer where SESSION runs now, or nil.
 Uses the sessions last collected for the dashboard."
@@ -154,6 +211,9 @@ Uses the sessions last collected for the dashboard."
     (dolist (home (bound-and-true-p agent-monitor-codex-homes))
       (when (agent-monitor-resume--command-for home)
         (setq result (nconc (agent-monitor-resume--codex-sessions home since) result))))
+    (dolist (dir (bound-and-true-p agent-monitor-agy-dirs))
+      (when (agent-monitor-resume--command-for dir)
+        (setq result (nconc (agent-monitor-resume--agy-sessions dir since) result))))
     (sort result (lambda (a b) (> (plist-get a :time) (plist-get b :time))))))
 
 (defun agent-monitor-resume--shorten-path (path width)
@@ -196,6 +256,7 @@ A session already running in a vterm is shown there instead."
   (interactive)
   (require 'agent-monitor-claude)
   (require 'agent-monitor-codex)
+  (require 'agent-monitor-agy)
   (let* ((sessions (agent-monitor-resume--sessions))
          (account-width
           (apply #'max 0 (mapcar (lambda (s)

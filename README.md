@@ -4,26 +4,26 @@
 
 ## Overview
 
-agent-monitor is an Emacs package that provides a dashboard for the AI coding agents (Claude Code and Codex) running in your vterm buffers.
+agent-monitor is an Emacs package that provides a dashboard for the AI coding agents (Claude Code, Codex, and Antigravity CLI `agy`) running in your vterm buffers.
 
 For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` / `DONE`), its working directory, model, last prompt, and what it is doing right now, and jumps to its vterm buffer.
 
 ## Features
 
-- List the Claude Code and Codex sessions running in vterm buffers
+- List the Claude Code, Codex, and agy sessions running in vterm buffers
 - Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
 - Show what the agent is doing (`Now:`) and Claude subagents
-- Show session title, model name, working directory, last prompt, and last reply
+- Show session title, model name, working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
 - Jump to the corresponding vterm buffer with `RET` / `o`
-- Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is Codex's `sqlite3`, which a collection runs only after its databases change
+- Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is `sqlite3` for Codex and agy, which a collection runs only after their databases change
 
 ## Requirements
 
 - Emacs 27.1+
 - [vterm](https://github.com/akermu/emacs-libvterm)
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and/or [Codex](https://openai.com/index/introducing-codex/) CLI
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://openai.com/index/introducing-codex/) CLI, and/or [Antigravity CLI](https://antigravity.google/) (`agy` 1.4.0+)
 - `ps` and `lsof` on `PATH`
-- `sqlite3` on `PATH` (for Codex)
+- `sqlite3` on `PATH` (for Codex and agy)
 - `jq` on `PATH` (for the optional Codex activity hook)
 
 ## Installation
@@ -68,20 +68,24 @@ once. A new agent shows as soon as it reports its first status over OSC
 ### Resuming past sessions
 
 `M-x agent-monitor-resume` (or `R` in the dashboard) lists the sessions of the
-last `agent-monitor-resume-days` (30) days from every Claude config dir and
-Codex home, newest first, and resumes the one you pick in a new vterm in
+last `agent-monitor-resume-days` (30) days from every Claude config dir,
+Codex home, and agy data dir, newest first, and resumes the one you pick in a new vterm in
 another window, in the session's working directory:
 
 ```
 [personal]      claude …opbox/home/src/coding-agent 11/24 14:05  last prompt…
 [redhat_vertex] claude ~/.claude.conf               11/24 13:30  last prompt…
 [personal]      codex  …ivate/tmp/osc7501-test/work 11/24 13:12  thread title
+[default]       agy    ~/src/coding-agent           11/24 12:40  conversation title
 ```
 
 Claude sessions come from each config dir's `history.jsonl` (labelled with
 the last prompt that is not a slash command; sessions whose transcript is
 gone are skipped). Codex sessions are the interactive (`cli`) threads in
-each home's `state_5.sqlite`. A session that is running in a vterm right
+each home's `state_5.sqlite`. agy sessions are the conversations in
+`conversation_summaries.db` with a prompt in `history.jsonl` (print-mode
+runs such as `agy -p` write none), labelled with the title, or the last
+prompt when there is none. A session that is running in a vterm right
 now is marked `(running)`, and picking it shows that buffer instead of
 starting a second copy of the conversation.
 
@@ -95,8 +99,10 @@ With per-account shell aliases:
         ("~/.codex_personal"  . "codex-personal")))
 ```
 
-This types `claude-personal --resume <id>` or `codex-personal resume <id>`.
-Directories missing from the alist are not listed.
+This types `claude-personal --resume <id>` or `codex-personal resume <id>`
+(`agy --resume <id>` for agy). The default lists `~/.claude`, `~/.codex`,
+and `~/.gemini/antigravity-cli`; if you set the variable, add the agy
+directory yourself. Directories missing from the alist are not listed.
 
 ### Cards for a small window
 
@@ -164,15 +170,17 @@ directory:
 ```
 
 They default to `~/.claude` (or `$CLAUDE_CONFIG_DIR`) and `~/.codex`.
+agy's data directory is `agent-monitor-agy-dirs` (default
+`~/.gemini/antigravity-cli`).
 
 ## How it works
 
 | What | Where it comes from |
 |---|---|
-| Which agents run, and in which vterm | One `ps`: every `claude` / `codex` process whose ancestor is the shell of a live vterm buffer. Agents in other terminals are not listed. |
+| Which agents run, and in which vterm | One `ps`: every `claude` / `codex` / `agy` process whose ancestor is the shell of a live vterm buffer. Agents in other terminals are not listed, nor is `agy` run in print mode (`-p`, `--print`, `--prompt`). |
 | Working directory | `lsof`. For Claude, the `cwd` in `sessions/<pid>.json` in its config dir takes precedence once the file exists. |
 | Status, Claude's `Now:`, subagents | OSC 7501 reports the agent sends to the terminal |
-| Title, model, last prompt, last reply | Claude: the JSONL transcript. Codex: `state_5.sqlite` and `thread_history_1.sqlite` (opened read-only), and the rollout file. |
+| Title, model, last prompt, last reply | Claude: the JSONL transcript. Codex: `state_5.sqlite` and `thread_history_1.sqlite` (opened read-only), and the rollout file. agy: title from `conversation_summaries.db` (opened read-only), last prompt from `history.jsonl`; no model or reply (agy stores them only in protobuf blobs). |
 | Codex's `Now:` | The record written by `hooks/codex-activity.sh` (optional) |
 
 `ps` and `lsof` run asynchronously. The agent's data is read again when the
@@ -184,32 +192,38 @@ writes the final reply after its Stop hooks.
 Before the first prompt Claude has no transcript yet, so the card shows the
 session name from `sessions/<pid>.json` and no model or prompt.
 
+agy's conversation is the newest one in the agent's working directory
+that was updated after that `agy` process started, so a conversation of
+an earlier agy in the same directory is never shown. Until the first
+prompt the card shows the directory name. Two agy sessions in the same
+directory both show the newest conversation.
+
 ### OSC 7501 status reports
 
-Claude Code and Codex report their own state to the terminal with OSC 7501
+Claude Code, Codex, and agy report their own state to the terminal with OSC 7501
 (the Program Status Protocol): `idle` / `working` / `done` / `blocked` /
 `error`, the reason for a block (`permission`, `question`, `auth`), a short
 message, and child records for subagents. `agent-monitor-osc-mode` reads these
 reports from vterm's output. They are the only source of the status.
 
-Claude Code sends nothing until the terminal answers its `ESC ] 7501 ; ?`
-probe, and it probes only once, at startup. vterm does not answer it, so the
+Claude Code and agy send nothing until the terminal answers their
+`ESC ] 7501 ; ?` probe, and they probe only once, at startup. vterm does not answer it, so the
 mode adds `:before` advice to `vterm--filter` that answers the probe and
 records the reports. The output handed to vterm is not changed. Turn the mode
 on in your init file, as in [Installation](#installation), so every agent
 you start is covered. `M-x agent-monitor` also turns it on unless
-`agent-monitor-osc-enable` is nil, but a Claude session started before that
-stays `RUNNING`.
+`agent-monitor-osc-enable` is nil, but a Claude or agy session started
+before that stays `RUNNING`.
 
-What each agent sends (checked with Claude Code 2.1.330 and Codex 0.170.0):
+What each agent sends (checked with Claude Code 2.1.330, Codex 0.170.0, and agy 1.5.25):
 
-| | Claude Code | Codex |
-|---|---|---|
-| Needs the probe answered | yes | no |
-| `Now:` text | what it is doing (`Writing foo.el`), what it waits for (`approve Bash: …`, `answer: Q? (A · B)`) | none (see below) |
-| Subagents | one child record each, shown under the session | none |
-| Progress (`[BUSY 40% …]`) | while `BUSY` or `ASKING` with a task list: the share of its tasks completed (read from the code of 2.1.337) | none (0.174.0) |
-| After Esc / a denied permission | `idle` right away | `idle` right away |
+| | Claude Code | Codex | agy |
+|---|---|---|---|
+| Needs the probe answered | yes | no | yes (or `AGY_CLI_OSC7501=on`) |
+| `Now:` text | what it is doing (`Writing foo.el`), what it waits for (`approve Bash: …`, `answer: Q? (A · B)`) | none (see below) | what it waits for (`Sign in required`; per its changelog also the pending command or question) |
+| Subagents | one child record each, shown under the session | none | not checked |
+| Progress (`[BUSY 40% …]`) | while `BUSY` or `ASKING` with a task list: the share of its tasks completed (read from the code of 2.1.337) | none (0.174.0) | not checked |
+| After Esc / a denied permission | `idle` right away | `idle` right away | not checked |
 
 | OSC 7501 state | Dashboard |
 |---|---|
@@ -274,8 +288,9 @@ agent-monitor-osc.el        OSC 7501 (Program Status Protocol): answers the
                             probe in vterm and keeps each buffer's reports
 agent-monitor-claude.el     Claude: sessions/<pid>.json and the transcript
 agent-monitor-codex.el      Codex: SQLite databases, rollout file, hook record
+agent-monitor-agy.el        agy: conversation_summaries.db and history.jsonl
 agent-monitor-dashboard.el  Dashboard UI rendering and keybindings
-agent-monitor-resume.el     Resume past Claude and Codex sessions
+agent-monitor-resume.el     Resume past Claude, Codex, and agy sessions
 hooks/codex-activity.sh     Codex hook that records what Codex is doing
 ```
 

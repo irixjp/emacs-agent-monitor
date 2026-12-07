@@ -8,7 +8,7 @@
 
 ;;; Commentary:
 ;; Provides a dashboard buffer to monitor the AI coding agents (Claude
-;; Code and Codex) running in Emacs vterm buffers.  Shows each
+;; Code, Codex, and Antigravity CLI) running in Emacs vterm buffers.  Shows each
 ;; session's state, working directory, model, last prompt, and what it
 ;; is doing, jumps to its vterm buffer, and resumes past sessions.
 ;;
@@ -19,6 +19,7 @@
 (require 'agent-monitor-data)
 (require 'agent-monitor-claude)
 (require 'agent-monitor-codex)
+(require 'agent-monitor-agy)
 (require 'agent-monitor-dashboard)
 (require 'agent-monitor-resume)
 
@@ -35,8 +36,8 @@ Status changes reported over OSC 7501 are shown at once regardless."
 
 (defcustom agent-monitor-osc-enable t
   "When non-nil, `agent-monitor' turns on `agent-monitor-osc-mode'.
-Claude Code probes for OSC 7501 support only at startup, so a session
-started before the mode is on shows RUNNING.  Turn the mode on in your
+Claude Code and agy probe for OSC 7501 support only at startup, so a
+session started before the mode is on shows RUNNING.  Turn the mode on in your
 init file to cover every session."
   :type 'boolean
   :group 'agent-monitor)
