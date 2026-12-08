@@ -98,7 +98,7 @@
     (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nNow: approve Bash: rm x\nPrompt: please clean\n" text))
     (should-not (string-match-p "^Model:" text))
     ;; DONE: Markdown scaffolding dropped from the reply.
-    (should (string-match-p "\\[DONE 0:0[0-9]\\] claude: fin\nPath: /tmp/d\nReply: 結果\n       code\n       全部終わりました。 …\nPrompt: do it\n" text))
+    (should (string-match-p "\\[DONE 0:0[0-9]\\] claude: fin\nPath: /tmp/d\nPrompt: do it\nReply: 結果\n       code\n       全部終わりました。 …\n" text))
     ;; BUSY: what it is doing only.  IDLE: one line.
     (should (string-match-p "\\[BUSY 0:0[0-9]\\] codex: work\nNow: Writing foo.el\n─" text))
     (should (string-match-p "\\[IDLE 0:0[0-9]\\] claude: rest\n\\'" text))
@@ -129,15 +129,34 @@
   (with-current-buffer (get-buffer-create " *agent-monitor-test*")
     (agent-monitor-dashboard-mode)
     (agent-monitor-dashboard--render
-     (list (make-agent-monitor-session :type "claude" :pid 1 :status "done" :title "t"
-                                  :cwd "/tmp" :vterm-buffer (current-buffer))))
+     (list (make-agent-monitor-session :type "claude" :pid 1 :status "waiting" :title "t"
+                                       :cwd "/tmp" :vterm-buffer (current-buffer))
+           (make-agent-monitor-session :type "claude" :pid 2 :status "done" :title "d"
+                                       :cwd "/tmp" :vterm-buffer (current-buffer))))
     (goto-char (point-min))
-    (search-forward "[DONE")
+    (search-forward "[ASKING")
     (let ((face (get-text-property (1- (point)) 'face)))
-      (should (memq 'agent-monitor-status-done (ensure-list face)))
-      (should (memq 'agent-monitor-card-done (ensure-list face)))
+      (should (memq 'agent-monitor-status-asking (ensure-list face)))
+      (should (memq 'agent-monitor-card-asking (ensure-list face)))
       ;; The status face comes first, so its foreground wins.
-      (should (eq (car (ensure-list face)) 'agent-monitor-status-done)))))
+      (should (eq (car (ensure-list face)) 'agent-monitor-status-asking)))
+    ;; DONE cards are not tinted.
+    (search-forward "[DONE")
+    (should (equal (ensure-list (get-text-property (1- (point)) 'face))
+                   '(agent-monitor-status-done)))))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-before-reply ()
+  (with-current-buffer (get-buffer-create " *agent-monitor-test*")
+    (agent-monitor-dashboard-mode)
+    (dolist (compact '(t nil))
+      (setq-local agent-monitor-dashboard-compact compact)
+      (agent-monitor-dashboard--render
+       (list (make-agent-monitor-session :type "claude" :pid 1 :status "done" :title "t"
+                                         :cwd "/tmp" :last-prompt "the prompt"
+                                         :last-reply "the reply"
+                                         :vterm-buffer (current-buffer))))
+      (should (string-match-p "^Prompt: the prompt\nReply: the reply$"
+                              (buffer-string))))))
 
 (ert-deftest agent-monitor-dashboard-test-claude-last-reply ()
   (require 'agent-monitor-claude)

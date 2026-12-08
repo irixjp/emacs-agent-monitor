@@ -79,12 +79,6 @@ nil keeps every session visible.  `i' toggles showing them."
   "Background of cards waiting on the user."
   :group 'agent-monitor)
 
-(defface agent-monitor-card-done
-  '((((background dark)) :background "#0f2e1b")
-    (t :background "#e4f4e8"))
-  "Background of cards that finished a turn."
-  :group 'agent-monitor)
-
 (defvar-local agent-monitor-dashboard--show-stale nil
   "Non-nil to show sessions that have been IDLE for a long time.")
 
@@ -349,21 +343,21 @@ WIDTH is the available window width.  The card's shape follows
          (insert (propertize "Model: " 'face 'agent-monitor-label) model "\n"))
        (when (and activity (not (string-empty-p activity)))
          (agent-monitor-dashboard--insert-field "Now: " activity width 2))
+       (agent-monitor-dashboard--insert-field
+        "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width 3)
        (when (and reply (equal status "done"))
          (agent-monitor-dashboard--insert-field
-          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3))
-       (agent-monitor-dashboard--insert-field
-        "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width 3))
+          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
       ('detail
        (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
        (when (and activity (not (string-empty-p activity))
                   (member status '("waiting" "error")))
          (agent-monitor-dashboard--insert-field "Now: " activity width 2))
+       (unless (string-empty-p prompt)
+         (agent-monitor-dashboard--insert-field "Prompt: " prompt width 1))
        (when (and reply (equal status "done"))
          (agent-monitor-dashboard--insert-field
-          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3))
-       (unless (string-empty-p prompt)
-         (agent-monitor-dashboard--insert-field "Prompt: " prompt width 1)))
+          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
       ('busy
        (when (and activity (not (string-empty-p activity)))
          (agent-monitor-dashboard--insert-field "Now: " activity width 1))))
@@ -380,12 +374,9 @@ WIDTH is the available window width.  The card's shape follows
                 " "
                 (truncate-string-to-width label (max 1 (- width 20)) nil nil "…")
                 "\n")))
-    ;; Tint the cards that want a look; existing foreground faces win.
-    (let ((tint (pcase status
-                  ("waiting" 'agent-monitor-card-asking)
-                  ("done" 'agent-monitor-card-done))))
-      (when tint
-        (add-face-text-property start (point) tint t)))
+    ;; Tint the cards waiting on the user; existing foreground faces win.
+    (when (equal status "waiting")
+      (add-face-text-property start (point) 'agent-monitor-card-asking t))
     ;; Tag the entire region with the session
     (put-text-property start (point) 'agent-monitor-session session)))
 
