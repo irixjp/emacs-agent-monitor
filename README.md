@@ -65,6 +65,7 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `v`   | Switch between compact and full cards     |
 | `R`   | Resume a past session (`agent-monitor-resume`) |
 | `s`   | Send a one-line prompt to the agent (IDLE / DONE only) |
+| `r`   | Show the agent's last reply in full       |
 
 ### Sending a prompt
 
@@ -75,6 +76,43 @@ you finish typing; in any other state (`BUSY`, `ASKING`, `ERROR`,
 `RUNNING`) nothing is sent, so the text cannot land in a pending
 question. Newlines become spaces. Text you left half typed in the agent's
 own input box is not cleared and ends up in front of the prompt.
+
+### Reading a reply in full
+
+`r` shows the session's last reply in `*agent-monitor-reply*`, in the
+dashboard's window, under the session's state, directory, and last
+prompt. When [markdown-mode](https://github.com/jrblevin/markdown-mode)
+can be loaded, the buffer is in `gfm-view-mode`, so headings, emphasis,
+and code blocks show with their markup hidden; otherwise the reply shows
+as written, markup included. If the agent is not `DONE`,
+the reply is from the previous turn, and the buffer says so. For Claude it
+is the last message of the turn; text written before tool calls in the
+same turn is not included. agy has no reply on record.
+
+In that buffer, listed at its top, `s` sends a prompt to the same agent,
+as in the dashboard, and goes back to the dashboard once sent; `g`
+redraws it from the dashboard's latest data (it does not update by
+itself); `q` goes back. These keys take precedence over those of
+`gfm-view-mode`.
+
+The hooks of `text-mode`, `markdown-mode`, `gfm-mode`, and
+`gfm-view-mode` do not run in the reply buffer, and the buffer does not
+enter `view-mode` even with `view-read-only` set, so what you set up for
+Markdown files stays out of it and the buffer stays read-only. Add what
+the reply buffer should have to `agent-monitor-reply-hook` instead.
+
+A table wider than the window is redrawn to fit it: each cell wraps
+within its column, a rule separates the rows, and the cells lose their
+bold, code, and link markup (a wrap inside it would break it). The
+table is redrawn when the window's width changes. Tables that fit, and
+tables in code blocks, are left as written. Columns are padded by
+character width, so they line up only in a font where wide characters
+take exactly two columns; to align them by pixels, use
+[valign](https://github.com/casouri/valign):
+
+```emacs-lisp
+(add-hook 'agent-monitor-reply-hook #'valign-mode)
+```
 
 ### Resuming past sessions
 

@@ -367,5 +367,239 @@ list of (BUFFER . TEXT) sent, TEXT being :return for the Enter key."
                     (make-agent-monitor-session :type "claude" :vterm-buffer buf))
                    "No vterm buffer linked to this session"))))
 
+;;; --- Reply buffer ---
+
+(defun agent-monitor-dashboard-test--reply-text (session)
+  "Return the text the reply buffer shows for SESSION."
+  (with-temp-buffer
+    (agent-monitor-dashboard--insert-reply session)
+    (buffer-string)))
+
+(ert-deftest agent-monitor-dashboard-test-reply-text ()
+  (let ((reply "## 結論\n\n```elisp\n(foo)\n```\n\n- 項目"))
+    ;; DONE: the header, the prompt, and the reply as written.
+    (let ((text (agent-monitor-dashboard-test--reply-text
+                 (make-agent-monitor-session
+                  :type "claude" :cwd "/tmp/w" :status "done"
+                  :last-prompt "聞いた" :last-reply reply))))
+      (should (string-prefix-p "s:Send  g:Refresh  q:Back\n" text))
+      (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n\n## 結論" text))
+      (should (string-suffix-p (concat reply "\n") text))
+      (should-not (string-match-p "previous turn" text)))
+    ;; Other states: the reply is the previous turn's.
+    (should (string-match-p
+             "previous turn"
+             (agent-monitor-dashboard-test--reply-text
+              (make-agent-monitor-session :type "claude" :status "busy"
+                                          :last-reply reply))))
+    ;; No reply (agy).
+    (should (string-match-p
+             "No reply recorded"
+             (agent-monitor-dashboard-test--reply-text
+              (make-agent-monitor-session :type "agy" :status "done"))))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-follows-latest-session ()
+  ;; A collection replaced the session object; `g' shows the new data.
+  (let* ((vt (generate-new-buffer "vt-reply"))
+         (old (make-agent-monitor-session :type "claude" :status "done"
+                                          :vterm-buffer vt :last-reply "old"))
+         (new (make-agent-monitor-session :type "claude" :status "done"
+                                          :vterm-buffer vt :last-reply "new"))
+         (agent-monitor-dashboard--sessions (list new)))
+    (unwind-protect
+        (with-temp-buffer
+          (agent-monitor-reply-mode)
+          (setq agent-monitor-dashboard--reply-session old)
+          (agent-monitor-reply-refresh)
+          (should (eq agent-monitor-dashboard--reply-session new))
+          (should (string-match-p "^new$" (buffer-string))))
+      (kill-buffer vt))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-open-send-quit ()
+  (agent-monitor-dashboard-test--with-buffers
+   (let* ((session (make-agent-monitor-session :type "claude" :cwd "/tmp"
+                                               :status "done" :vterm-buffer vt
+                                               :last-reply "answer"))
+          (agent-monitor-dashboard--sessions (list session))
+          (sent nil))
+     (save-window-excursion
+       (delete-other-windows)
+       (switch-to-buffer dash)
+       (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+                  (lambda () session))
+                 ((symbol-function 'read-string) (lambda (&rest _) "next"))
+                 ((symbol-function 'vterm-send-string)
+                  (lambda (s &rest _) (push (cons (current-buffer) s) sent)))
+                 ((symbol-function 'vterm-send-return)
+                  (lambda () (push (cons (current-buffer) :return) sent))))
+         ;; `r' shows the reply in the same window; `q' goes back.
+         (agent-monitor-show-reply)
+         (should (equal (buffer-name (window-buffer)) "*agent-monitor-reply*"))
+         (should (string-match-p "^answer$" (buffer-string)))
+         (quit-window)
+         (should (eq (window-buffer) dash))
+         ;; `s' in the reply buffer refuses a BUSY agent and stays.
+         (agent-monitor-show-reply)
+         (with-current-buffer vt
+           (setq agent-monitor-osc--root
+                 (list :state "working" :app "claude-code" :since 1.0)))
+         (agent-monitor-reply-send-prompt)
+         (should-not sent)
+         (should (equal (buffer-name (window-buffer)) "*agent-monitor-reply*"))
+         ;; Once the agent is DONE, `s' sends to it and goes back.
+         (with-current-buffer vt
+           (setq agent-monitor-osc--root
+                 (list :state "done" :app "claude-code" :since 2.0)))
+         (agent-monitor-reply-send-prompt)
+         (should (equal (nreverse sent) (list (cons vt "next") (cons vt :return))))
+         (should (eq (window-buffer) dash))))
+     (kill-buffer "*agent-monitor-reply*"))))
+
+;; Runs only when markdown-mode is on `load-path', e.g. with
+;; -L <dir of markdown-mode.el>; skipped otherwise.
+(ert-deftest agent-monitor-dashboard-test-reply-markdown ()
+  (skip-unless (require 'markdown-mode nil t))
+  (let* ((session (make-agent-monitor-session
+                   :type "claude" :cwd "/tmp" :status "done"
+                   :last-reply "## Title\n\n**bold** text\n"))
+         (agent-monitor-dashboard--sessions (list session))
+         (markdown-ran nil)
+         ;; As in a config where read-only buffers enter `view-mode'.
+         (view-read-only t)
+         (reply-ran nil)
+         (markdown-mode-hook (list (lambda () (setq markdown-ran t))))
+         (agent-monitor-reply-hook (list (lambda () (setq reply-ran t)))))
+    (save-window-excursion
+      (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+                 (lambda () session)))
+        (agent-monitor-show-reply))
+      (with-current-buffer "*agent-monitor-reply*"
+        (unwind-protect
+            (progn
+              (should (eq major-mode 'gfm-view-mode))
+              (should buffer-read-only)
+              (should-not view-mode)
+              (should-not markdown-ran)
+              (should reply-ran)
+              (should agent-monitor-reply-keys-mode)
+              ;; The reply buffer's keys win over `gfm-view-mode''s.
+              (should (eq (key-binding (kbd "q")) #'quit-window))
+              (should (eq (key-binding (kbd "s")) #'agent-monitor-reply-send-prompt))
+              (should (eq (key-binding (kbd "g")) #'agent-monitor-reply-refresh))
+              ;; Markup is hidden once fontified.
+              (font-lock-ensure)
+              (goto-char (point-min))
+              (search-forward "**")
+              (should (invisible-p (1- (point))))
+              ;; The header keeps its face through font lock, as
+              ;; `font-lock-face' (font lock cannot be on in batch mode).
+              (goto-char (point-min))
+              (search-forward "[DONE")
+              (should (eq (get-text-property (1- (point)) 'font-lock-face)
+                          'agent-monitor-status-done)))
+          (kill-buffer))))))
+
+;;; --- Fitting tables to the window ---
+
+(defconst agent-monitor-dashboard-test--wide-table
+  (concat "| 項目 | 結果 | 確度 |\n"
+          "|:---|---|:---:|\n"
+          "| グローバルな hook など | 足しません。hook は**バッファローカル**で、"
+          "このバッファにだけ効きます。 | 確認済み |\n"
+          "| パス | `/Users/example/a/very/long/path/without/spaces.el` を読む "
+          "[リンク](https://example.com) | 推測 |")
+  "A table too wide for 40 columns.")
+
+(defun agent-monitor-dashboard-test--bars (line)
+  "Return the number of unescaped bars in LINE."
+  (let ((n 0))
+    (dotimes (i (length line) n)
+      (when (and (eq (aref line i) ?|)
+                 (not (and (> i 0) (eq (aref line (1- i)) ?\\))))
+        (setq n (1+ n))))))
+
+(ert-deftest agent-monitor-dashboard-test-fit-table-to-width ()
+  (dolist (width '(30 40 60))
+    (let ((lines (split-string (agent-monitor-dashboard--fit-tables
+                                agent-monitor-dashboard-test--wide-table width)
+                               "\n")))
+      (dolist (line lines)
+        ;; Every line fits and keeps the three columns.
+        (should (<= (string-width line) width))
+        (should (= (agent-monitor-dashboard-test--bars line) 4)))
+      ;; The header keeps its alignment colons; later rules are plain.
+      (should (string-match-p "\\`|:-+|-+|:-+:|\\'" (nth 1 lines)))
+      (should (= (cl-count-if (lambda (l) (string-match-p "\\`|-+|-+|-+|\\'" l)) lines) 1))
+      ;; Markup is gone, and each column holds all of its text.
+      (let ((column (lambda (k)
+                      (mapconcat (lambda (line)
+                                   (replace-regexp-in-string
+                                    " " "" (nth k (split-string line "|"))))
+                                 (cl-remove-if (lambda (l) (string-match-p "\\`|[-:]" l))
+                                               lines)
+                                 ""))))
+        (should-not (string-match-p "\\*\\*\\|`\\|https" (mapconcat #'identity lines "")))
+        (should (string-match-p "足しません。hookはバッファローカルで" (funcall column 2)))
+        (should (string-match-p "/Users/example/a/very/long/path/without/spaces.elを読むリンク"
+                                (funcall column 2)))
+        (should (equal (funcall column 3) "確度確認済み推測"))))))
+
+(ert-deftest agent-monitor-dashboard-test-fit-table-leaves-others ()
+  (let ((narrow "前\n\n| a | b |\n|---|---|\n| **x** | y |\n\n後")
+        (code (concat "```\n" agent-monitor-dashboard-test--wide-table "\n```")))
+    ;; A table that fits, with its markup, and a table in code, stay.
+    (should (equal (agent-monitor-dashboard--fit-tables narrow 40) narrow))
+    (should (equal (agent-monitor-dashboard--fit-tables code 40) code))
+    ;; Text around a fitted table is kept.
+    (let ((out (agent-monitor-dashboard--fit-tables
+                (concat "前\n" agent-monitor-dashboard-test--wide-table "\n後") 40)))
+      (should (string-prefix-p "前\n| " out))
+      (should (string-suffix-p " |\n後" out)))))
+
+(ert-deftest agent-monitor-dashboard-test-table-column-widths ()
+  ;; Short columns keep their width; the rest share what is left.
+  (let ((widths (agent-monitor-dashboard--table-column-widths '(4 60 8) 40)))
+    (should (equal (nth 0 widths) 4))
+    (should (equal (nth 2 widths) 8))
+    (should (= (apply #'+ widths) 40)))
+  (let ((widths (agent-monitor-dashboard--table-column-widths '(22 70 8) 30)))
+    (should (= (apply #'+ widths) 30))
+    (should (< (nth 0 widths) (nth 1 widths))))
+  ;; Too narrow: every column still gets the minimum.
+  (should (equal (agent-monitor-dashboard--table-column-widths '(20 20) 3)
+                 (list agent-monitor-dashboard--table-min-width
+                       agent-monitor-dashboard--table-min-width))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-refits-on-width-change ()
+  (let* ((session (make-agent-monitor-session
+                   :type "claude" :cwd "/tmp" :status "done"
+                   :last-reply (concat "intro\n" agent-monitor-dashboard-test--wide-table)))
+         (agent-monitor-dashboard--sessions (list session)))
+    (save-window-excursion
+      (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+                 (lambda () session)))
+        (agent-monitor-show-reply))
+      (with-current-buffer "*agent-monitor-reply*"
+        (unwind-protect
+            (progn
+              (should (memq #'agent-monitor-dashboard--reply-refit
+                            window-configuration-change-hook))
+              (should (eql agent-monitor-dashboard--reply-width
+                           (agent-monitor-dashboard--reply-fit-width (selected-window))))
+              ;; Same width: nothing is redrawn.
+              (let ((tick (buffer-modified-tick)))
+                (agent-monitor-dashboard--reply-refit)
+                (should (= tick (buffer-modified-tick))))
+              ;; Another width: redrawn, staying on the same line.
+              (setq agent-monitor-dashboard--reply-width 10)
+              (forward-line 5)
+              (let ((tick (buffer-modified-tick)))
+                (agent-monitor-dashboard--reply-refit)
+                (should (/= tick (buffer-modified-tick)))
+                (should (= (line-number-at-pos) 6))
+                (should (eql agent-monitor-dashboard--reply-width
+                             (agent-monitor-dashboard--reply-fit-width (selected-window))))))
+          (kill-buffer))))))
+
 (provide 'agent-monitor-dashboard-test)
 ;;; agent-monitor-dashboard-test.el ends here

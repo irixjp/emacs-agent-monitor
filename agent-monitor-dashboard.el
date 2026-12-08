@@ -12,6 +12,10 @@
 (declare-function agent-monitor-resume "agent-monitor-resume")
 (declare-function vterm-send-string "vterm")
 (declare-function vterm-send-return "vterm")
+(declare-function gfm-view-mode "markdown-mode")
+(defvar markdown-mode-hook)
+(defvar gfm-mode-hook)
+(defvar gfm-view-mode-hook)
 
 (defface agent-monitor-status-busy
   '((t :foreground "orange" :weight bold))
@@ -118,7 +122,7 @@ nil keeps every session visible.  `i' toggles showing them."
   '((("RET" . "Open") ("o" . "Other Win") ("d" . "Dired") ("D" . "Detail"))
     (("g" . "Refresh") ("n/p" . "Next/Prev") ("q" . "Quit"))
     (("i" . "Quiet idle") ("v" . "Compact/Full") ("R" . "Resume"))
-    (("s" . "Send")))
+    (("s" . "Send") ("r" . "Reply")))
   "Rows of (KEY . DESCRIPTION) shown as a hint below the header line.
 Each inner list is rendered on its own line, since agent-monitor is meant
 to be used in narrow windows.")
@@ -385,9 +389,10 @@ WIDTH is the available window width.  The card's shape follows
     ;; Tag the entire region with the session
     (put-text-property start (point) 'agent-monitor-session session)))
 
-(defun agent-monitor-dashboard--insert-keybinding-hint (sep-width)
-  "Insert the keybinding hint lines, underlined by a rule of SEP-WIDTH."
-  (dolist (row agent-monitor-dashboard--keybinding-hint)
+(defun agent-monitor-dashboard--insert-keybinding-hint (sep-width &optional rows)
+  "Insert the keybinding hint lines, underlined by a rule of SEP-WIDTH.
+ROWS defaults to `agent-monitor-dashboard--keybinding-hint'."
+  (dolist (row (or rows agent-monitor-dashboard--keybinding-hint))
     (insert (propertize
              (mapconcat (lambda (kv)
                           (concat (propertize (car kv) 'face 'agent-monitor-help-key)
@@ -738,6 +743,397 @@ See `agent-monitor-dashboard--send-prompt-to' for when it is sent."
   (agent-monitor-dashboard--send-prompt-to
    (agent-monitor-dashboard--session-at-point)))
 
+;;; --- Fitting Markdown tables to the window ---
+
+(defconst agent-monitor-dashboard--table-line-re "\\`[ \t]*|"
+  "Matches a line of a Markdown table.")
+
+(defconst agent-monitor-dashboard--table-delimiter-re
+  "\\`[ \t]*|\\(?:[ \t]*:?-+:?[ \t]*|\\)*[ \t]*:?-+:?[ \t]*|?[ \t]*\\'"
+  "Matches the delimiter row under the header of a Markdown table.")
+
+(defconst agent-monitor-dashboard--fence-re "\\`[ \t]*\\(?:```\\|~~~\\)"
+  "Matches the line that opens or closes a fenced code block.")
+
+(defconst agent-monitor-dashboard--table-min-width 4
+  "Narrowest a column gets when a table is fitted to the window.")
+
+(defun agent-monitor-dashboard--table-cells (line)
+  "Return the trimmed cells of the Markdown table LINE.
+A bar escaped as \\| does not separate cells."
+  (let* ((s (string-trim line))
+         (s (if (string-prefix-p "|" s) (substring s 1) s))
+         (s (if (and (string-suffix-p "|" s) (not (string-suffix-p "\\|" s)))
+                (substring s 0 -1)
+              s))
+         (start 0)
+         cells)
+    (dotimes (i (length s))
+      (when (and (eq (aref s i) ?|)
+                 (not (and (> i 0) (eq (aref s (1- i)) ?\\))))
+        (push (string-trim (substring s start i)) cells)
+        (setq start (1+ i))))
+    (push (string-trim (substring s start)) cells)
+    (nreverse cells)))
+
+(defun agent-monitor-dashboard--strip-inline-markup (text)
+  "Return TEXT without bold, strike, and code markup, links as their text.
+Fitted cells are wrapped, and a wrap inside such markup would break it."
+  (replace-regexp-in-string
+   "\\*\\*\\|~~\\|`" ""
+   (replace-regexp-in-string "\\[\\([^]\n]*\\)\\]([^)\n]*)" "\\1" text)))
+
+(defun agent-monitor-dashboard--wrap-cell (text width)
+  "Return TEXT as a list of lines no wider than WIDTH columns.
+Text is filled first; a line still too wide (a long word, or a line end
+that line breaking rules keep together) is cut by width."
+  (let ((filled (with-temp-buffer
+                  (insert text)
+                  (let ((fill-column width)
+                        (adaptive-fill-mode nil))
+                    (fill-region (point-min) (point-max)))
+                  (buffer-string)))
+        lines)
+    (dolist (line (split-string filled "\n" t))
+      (while (> (string-width line) width)
+        (let ((head (truncate-string-to-width line width)))
+          (when (string-empty-p head)
+            (setq head (substring line 0 1)))
+          (push head lines)
+          (setq line (substring line (length head)))))
+      (push line lines))
+    (or (nreverse lines) (list ""))))
+
+(defun agent-monitor-dashboard--table-column-widths (natural available)
+  "Share AVAILABLE columns among columns whose widths are NATURAL.
+A column no wider than an even share keeps its width.  The others
+split what is left: half evenly, so a short label column stays
+readable, and half in proportion to their widths.  No column gets
+narrower than `agent-monitor-dashboard--table-min-width'."
+  (let* ((widths (make-vector (length natural) nil))
+         (open (number-sequence 0 (1- (length natural))))
+         (left available)
+         fits)
+    (while (and open
+                (setq fits (let ((share (/ left (length open))))
+                             (cl-remove-if-not
+                              (lambda (i) (<= (nth i natural) share)) open))))
+      (dolist (i fits)
+        (aset widths i (nth i natural))
+        (setq left (- left (nth i natural))))
+      (setq open (cl-set-difference open fits)))
+    (when open
+      (let* ((open (sort open #'<))
+             (total (apply #'+ (mapcar (lambda (i) (nth i natural)) open)))
+             (even (/ left (* 2 (length open))))
+             (rest (- left (* even (length open))))
+             (given 0))
+        (dolist (i open)
+          (let ((w (+ even (/ (* rest (nth i natural)) total))))
+            (aset widths i w)
+            (setq given (+ given w))))
+        ;; Hand the columns lost to rounding to the widest columns.
+        (dolist (i (seq-take (sort (copy-sequence open)
+                                   (lambda (a b) (> (nth a natural) (nth b natural))))
+                             (- left given)))
+          (aset widths i (1+ (aref widths i))))
+        (dolist (i open)
+          (aset widths i (max agent-monitor-dashboard--table-min-width
+                              (aref widths i))))
+        ;; Take what the minimum added back from the widest columns.
+        (let ((excess (- (apply #'+ (mapcar (lambda (i) (aref widths i)) open)) left)))
+          (while (> excess 0)
+            (let ((widest (car (sort (copy-sequence open)
+                                     (lambda (a b) (> (aref widths a) (aref widths b)))))))
+              (if (<= (aref widths widest) agent-monitor-dashboard--table-min-width)
+                  (setq excess 0)
+                (aset widths widest (1- (aref widths widest)))
+                (setq excess (1- excess))))))))
+    (append widths nil)))
+
+(defun agent-monitor-dashboard--table-row (cells widths)
+  "Return the table line of CELLS padded to WIDTHS."
+  (concat "|"
+          (mapconcat (lambda (cw)
+                       (concat " " (car cw)
+                               (make-string (max 0 (- (cdr cw) (string-width (car cw))))
+                                            ?\s)
+                               " |"))
+                     (cl-mapcar #'cons cells widths)
+                     "")))
+
+(defun agent-monitor-dashboard--table-rule (widths &optional delimiter-cells)
+  "Return a delimiter row for columns of WIDTHS.
+Alignment colons are copied from DELIMITER-CELLS, the cells of the
+table's original delimiter row."
+  (concat "|"
+          (mapconcat
+           (lambda (i)
+             (let ((cell (or (nth i delimiter-cells) ""))
+                   (w (nth i widths)))
+               (concat (if (string-prefix-p ":" cell) ":" "-")
+                       (make-string w ?-)
+                       (if (string-suffix-p ":" cell) ":" "-")
+                       "|")))
+           (number-sequence 0 (1- (length widths)))
+           "")))
+
+(defun agent-monitor-dashboard--table-row-lines (cells widths)
+  "Return the table lines of one row of CELLS, each wrapped to WIDTHS."
+  (let* ((wrapped (cl-mapcar #'agent-monitor-dashboard--wrap-cell cells widths))
+         (height (apply #'max 1 (mapcar #'length wrapped)))
+         lines)
+    (dotimes (k height)
+      (push (agent-monitor-dashboard--table-row
+             (mapcar (lambda (cell-lines) (or (nth k cell-lines) "")) wrapped)
+             widths)
+            lines))
+    (nreverse lines)))
+
+(defun agent-monitor-dashboard--fit-table (header delimiter rows width)
+  "Return the lines of the table HEADER, DELIMITER, ROWS fitted to WIDTH.
+A table that fits is returned as it is.  Otherwise its cells are
+wrapped, without inline markup, to share WIDTH, and a rule separates
+the rows."
+  (let* ((head (agent-monitor-dashboard--table-cells header))
+         (n (length head))
+         (body (mapcar (lambda (row)
+                         (let ((cells (agent-monitor-dashboard--table-cells row)))
+                           (append (seq-take cells n)
+                                   (make-list (max 0 (- n (length cells))) ""))))
+                       rows))
+         (table (mapcar (lambda (row)
+                          (mapcar #'agent-monitor-dashboard--strip-inline-markup row))
+                        (cons head body)))
+         (natural (apply #'cl-mapcar
+                         (lambda (&rest column)
+                           (apply #'max (mapcar #'string-width column)))
+                         table)))
+    (if (<= (+ 1 (apply #'+ (mapcar (lambda (w) (+ w 3)) natural))) width)
+        (cons header (cons delimiter rows))
+      (let ((widths (agent-monitor-dashboard--table-column-widths
+                     natural (- width 1 (* 3 n))))
+            (first t)
+            lines)
+        (dolist (line (agent-monitor-dashboard--table-row-lines (car table) widths))
+          (push line lines))
+        (push (agent-monitor-dashboard--table-rule
+               widths (agent-monitor-dashboard--table-cells delimiter))
+              lines)
+        (dolist (row (cdr table))
+          (unless first
+            (push (agent-monitor-dashboard--table-rule widths) lines))
+          (setq first nil)
+          (dolist (line (agent-monitor-dashboard--table-row-lines row widths))
+            (push line lines)))
+        (nreverse lines)))))
+
+(defun agent-monitor-dashboard--fit-tables (text width)
+  "Return TEXT with each Markdown table wider than WIDTH fitted to it.
+Tables inside fenced code blocks are left alone."
+  (let ((lines (split-string text "\n"))
+        (fence nil)
+        out)
+    (while lines
+      (let ((line (car lines)))
+        (cond
+         ((string-match-p agent-monitor-dashboard--fence-re line)
+          (setq fence (not fence))
+          (push (pop lines) out))
+         ((and (not fence)
+               (string-match-p agent-monitor-dashboard--table-line-re line)
+               (cdr lines)
+               (string-match-p agent-monitor-dashboard--table-delimiter-re (cadr lines)))
+          (let ((header (pop lines))
+                (delimiter (pop lines))
+                rows)
+            (while (and lines
+                        (string-match-p agent-monitor-dashboard--table-line-re (car lines)))
+              (push (pop lines) rows))
+            (dolist (l (agent-monitor-dashboard--fit-table
+                        header delimiter (nreverse rows) width))
+              (push l out))))
+         (t (push (pop lines) out)))))
+    (mapconcat #'identity (nreverse out) "\n")))
+
+;;; --- Reply buffer ---
+
+(defconst agent-monitor-dashboard--reply-buffer-name "*agent-monitor-reply*"
+  "Name of the buffer that shows a session's last reply in full.")
+
+(defvar-local agent-monitor-dashboard--reply-session nil
+  "Session whose reply the current reply buffer shows.")
+
+(defun agent-monitor-dashboard--latest-session (session)
+  "Return the dashboard's current session for SESSION's agent, or SESSION.
+A full collection replaces the session objects, so a reply buffer looks
+its session up again by vterm buffer and agent type."
+  (or (cl-find-if
+       (lambda (s)
+         (and (eq (agent-monitor-session-vterm-buffer s)
+                  (agent-monitor-session-vterm-buffer session))
+              (equal (agent-monitor-session-type s)
+                     (agent-monitor-session-type session))))
+       agent-monitor-dashboard--sessions)
+      session))
+
+(defconst agent-monitor-dashboard--reply-keybinding-hint
+  '((("s" . "Send") ("g" . "Refresh") ("q" . "Back")))
+  "Rows of (KEY . DESCRIPTION) shown at the top of the reply buffer.")
+
+(defun agent-monitor-dashboard--keep-faces (start end)
+  "Also set each `face' between START and END as `font-lock-face'.
+Font lock, as in `gfm-view-mode', clears `face' but keeps `font-lock-face'."
+  (let ((pos start))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'face nil end))
+            (face (get-text-property pos 'face)))
+        (when face
+          (put-text-property pos next 'font-lock-face face))
+        (setq pos next)))))
+
+(defun agent-monitor-dashboard--insert-reply (session)
+  "Insert the key hint, the header, and the full last reply of SESSION.
+The reply is inserted as written."
+  (let* ((status (agent-monitor-session-status session))
+         (prompt (agent-monitor-session-last-prompt session))
+         (reply (agent-monitor-session-last-reply session))
+         (win (or (get-buffer-window (current-buffer)) (selected-window)))
+         (sep-width (max 1 (min (window-width win) 80)))
+         (start (point)))
+    (agent-monitor-dashboard--insert-keybinding-hint
+     sep-width agent-monitor-dashboard--reply-keybinding-hint)
+    (insert (agent-monitor-dashboard--label-string
+             status nil (agent-monitor-dashboard--status-face status))
+            " "
+            (propertize (or (agent-monitor-session-type session) "")
+                        'face 'agent-monitor-label)
+            " "
+            (abbreviate-file-name (or (agent-monitor-session-cwd session) ""))
+            "\n")
+    (when (and prompt (not (string-empty-p prompt)))
+      (insert (propertize "Prompt: " 'face 'agent-monitor-label) prompt "\n"))
+    (when (and reply (not (string-empty-p reply)) (not (equal status "done")))
+      (insert (propertize "(From the previous turn; the agent has not finished this one.)"
+                          'face 'agent-monitor-label)
+              "\n"))
+    (insert "\n")
+    (agent-monitor-dashboard--keep-faces start (point))
+    (if (or (null reply) (string-empty-p reply))
+        (insert "(No reply recorded for this session.)\n")
+      (insert (agent-monitor-dashboard--fit-tables
+               reply (agent-monitor-dashboard--reply-fit-width win)))
+      (unless (bolp) (insert "\n")))))
+
+(defvar-local agent-monitor-dashboard--reply-width nil
+  "Width the reply buffer's tables were last fitted to.")
+
+(defun agent-monitor-dashboard--reply-fit-width (window)
+  "Return the width tables are fitted to in WINDOW.
+One column is kept free so a row as wide as the window does not wrap."
+  (max 1 (1- (window-body-width window))))
+
+(defun agent-monitor-dashboard--render-reply (&optional keep-position)
+  "Redraw the current reply buffer from the dashboard's latest data.
+With KEEP-POSITION, stay on the same line; otherwise go to the top."
+  (let ((session (agent-monitor-dashboard--latest-session
+                  agent-monitor-dashboard--reply-session))
+        (line (line-number-at-pos))
+        (win (or (get-buffer-window (current-buffer)) (selected-window)))
+        (inhibit-read-only t))
+    (setq agent-monitor-dashboard--reply-session session
+          agent-monitor-dashboard--reply-width
+          (agent-monitor-dashboard--reply-fit-width win))
+    (erase-buffer)
+    (agent-monitor-dashboard--insert-reply session)
+    (goto-char (point-min))
+    (when keep-position
+      (forward-line (1- line)))))
+
+(defun agent-monitor-dashboard--reply-refit ()
+  "Redraw the reply buffer when its window's width has changed.
+Runs from the buffer-local `window-configuration-change-hook', with the
+window showing the buffer selected."
+  (when (and agent-monitor-dashboard--reply-session
+             (not (eql agent-monitor-dashboard--reply-width
+                       (agent-monitor-dashboard--reply-fit-width (selected-window)))))
+    (agent-monitor-dashboard--render-reply t)))
+
+(defcustom agent-monitor-reply-hook nil
+  "Hook run in the reply buffer each time `agent-monitor-show-reply' fills it.
+When markdown-mode is available the buffer is in `gfm-view-mode', but
+the hooks of `text-mode', `markdown-mode', `gfm-mode', and
+`gfm-view-mode' do not run there, so modes meant for Markdown files
+\(such as `view-mode') stay out.  Add here what the reply buffer should
+have, for example `valign-mode'."
+  :type 'hook
+  :group 'agent-monitor)
+
+(defun agent-monitor-dashboard--reply-major-mode ()
+  "Turn on the reply buffer's major mode.
+`gfm-view-mode' when markdown-mode can be loaded, so Markdown shows
+with its markup hidden; otherwise `agent-monitor-reply-mode'."
+  (if (require 'markdown-mode nil t)
+      (let ((text-mode-hook nil)
+            ;; Else `read-only-mode' enters `view-mode', whose keys
+            ;; (such as `r' to edit) take over the buffer.
+            (view-read-only nil)
+            (markdown-mode-hook nil)
+            (gfm-mode-hook nil)
+            (gfm-view-mode-hook nil))
+        (gfm-view-mode))
+    (agent-monitor-reply-mode)))
+
+(defun agent-monitor-show-reply ()
+  "Show the full last reply of the session at point, in the same window."
+  (interactive)
+  (let ((session (agent-monitor-dashboard--session-at-point)))
+    (if (not session)
+        (message "No session at point")
+      (let ((buf (get-buffer-create agent-monitor-dashboard--reply-buffer-name)))
+        (with-current-buffer buf
+          (agent-monitor-dashboard--reply-major-mode)
+          (buffer-disable-undo)
+          (agent-monitor-reply-keys-mode 1)
+          (add-hook 'window-configuration-change-hook
+                    #'agent-monitor-dashboard--reply-refit nil t)
+          (setq agent-monitor-dashboard--reply-session session)
+          (agent-monitor-dashboard--render-reply)
+          (run-hooks 'agent-monitor-reply-hook))
+        (pop-to-buffer-same-window buf)))))
+
+(defun agent-monitor-reply-refresh ()
+  "Redraw the reply buffer from the dashboard's latest data."
+  (interactive)
+  (agent-monitor-dashboard--render-reply))
+
+(defun agent-monitor-reply-send-prompt ()
+  "Send a prompt to the agent whose reply is shown; on success, go back."
+  (interactive)
+  (when (agent-monitor-dashboard--send-prompt-to
+         (agent-monitor-dashboard--latest-session
+          agent-monitor-dashboard--reply-session))
+    (quit-window)))
+
+(defvar agent-monitor-reply-keys-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "s") #'agent-monitor-reply-send-prompt)
+    (define-key map (kbd "g") #'agent-monitor-reply-refresh)
+    (define-key map (kbd "q") #'quit-window)
+    map)
+  "Keymap for `agent-monitor-reply-keys-mode'.")
+
+(define-minor-mode agent-monitor-reply-keys-mode
+  "Keys of the agent-monitor reply buffer.
+A minor mode, so the keys win over those of the major mode (such as
+`gfm-view-mode').
+\\{agent-monitor-reply-keys-mode-map}"
+  :lighter nil)
+
+(define-derived-mode agent-monitor-reply-mode special-mode "AgentMon-Reply"
+  "Major mode for the reply buffer when markdown-mode is not available.
+The reply shows as the agent wrote it, Markdown markup included.")
+
 (defun agent-monitor-open-dired ()
   "Open dired in the working directory of the session at point."
   (interactive)
@@ -814,6 +1210,7 @@ See `agent-monitor-dashboard--send-prompt-to' for when it is sent."
     (define-key map (kbd "v") #'agent-monitor-dashboard-toggle-compact)
     (define-key map (kbd "R") #'agent-monitor-resume)
     (define-key map (kbd "s") #'agent-monitor-send-prompt)
+    (define-key map (kbd "r") #'agent-monitor-show-reply)
     (define-key map (kbd "q") #'quit-window)
     map)
   "Keymap for `agent-monitor-dashboard-mode'.")
