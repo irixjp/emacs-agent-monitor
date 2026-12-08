@@ -3,8 +3,9 @@
 ;;; Commentary:
 ;; Fills in a Codex session found in a vterm buffer.  Title, model,
 ;; and prompts come from Codex's SQLite databases, opened read-only,
-;; the last reply from the rollout file, and what Codex is doing from
-;; the record hooks/codex-activity.sh writes.
+;; the last reply and the context window use from the rollout file,
+;; and what Codex is doing from the record hooks/codex-activity.sh
+;; writes.
 
 ;;; Code:
 
@@ -101,35 +102,60 @@ rollout, and home, or nil."
 (defconst agent-monitor-codex--rollout-tail-bytes 262144
   "How much of a rollout file's end to scan for the last finished turn.")
 
-(defun agent-monitor-codex--read-last-reply (rollout)
-  "Return the last agent message of the newest finished turn in ROLLOUT.
-Codex writes a `task_complete' event carrying `last_agent_message' when
-a turn ends.  Return nil when ROLLOUT is unreadable or has none."
+(defun agent-monitor-codex--find-backward (type fn)
+  "Return FN's first non-nil value on an event of TYPE, newest first.
+Search the current buffer backward from its end for lines with an
+event payload of TYPE, and call FN with each payload."
+  (goto-char (point-max))
+  (let (value)
+    (while (and (not value)
+                (search-backward (format "\"%s\"" type) nil t))
+      (let ((line (buffer-substring-no-properties
+                   (line-beginning-position) (line-end-position))))
+        (setq value
+              (condition-case nil
+                  (let ((payload (alist-get 'payload
+                                            (json-parse-string
+                                             line :object-type 'alist
+                                             :null-object nil))))
+                    (and (equal (alist-get 'type payload) type)
+                         (funcall fn payload)))
+                (error nil)))
+        (beginning-of-line)))
+    value))
+
+(defun agent-monitor-codex--read-rollout (rollout)
+  "Return (REPLY . CONTEXT) from the end of ROLLOUT, or nil if unreadable.
+REPLY is the last agent message of the newest finished turn: Codex
+writes a `task_complete' event carrying `last_agent_message' when a
+turn ends.  CONTEXT is the tokens of the last request, from the newest
+`token_count' event."
   (when (and (stringp rollout) (file-readable-p rollout))
     (with-temp-buffer
       (let* ((size (file-attribute-size (file-attributes rollout)))
              (beg (max 0 (- size agent-monitor-codex--rollout-tail-bytes))))
         (insert-file-contents-literally rollout nil beg size)
         (decode-coding-region (point-min) (point-max) 'utf-8)
-        (goto-char (point-max))
-        (let (reply)
-          (while (and (not reply)
-                      (search-backward "\"task_complete\"" nil t))
-            (let ((line (buffer-substring-no-properties
-                         (line-beginning-position) (line-end-position))))
-              (setq reply
-                    (condition-case nil
-                        (let* ((obj (json-parse-string line :object-type 'alist
-                                                       :null-object nil))
-                               (payload (alist-get 'payload obj))
-                               (msg (alist-get 'last_agent_message payload)))
-                          (and (equal (alist-get 'type payload) "task_complete")
-                               (stringp msg)
-                               (not (string-empty-p (string-trim msg)))
-                               (string-trim msg)))
-                      (error nil)))
-              (beginning-of-line)))
-          reply)))))
+        (cons
+         (agent-monitor-codex--find-backward
+          "task_complete"
+          (lambda (payload)
+            (let ((msg (alist-get 'last_agent_message payload)))
+              (and (stringp msg)
+                   (not (string-empty-p (string-trim msg)))
+                   (string-trim msg)))))
+         (agent-monitor-codex--find-backward
+          "token_count"
+          (lambda (payload)
+            (let ((used (alist-get 'total_tokens
+                                   (alist-get 'last_token_usage
+                                              (alist-get 'info payload)))))
+              (and (numberp used) (> used 0) used)))))))))
+
+(defun agent-monitor-codex--read-last-reply (rollout)
+  "Return the last agent message of the newest finished turn in ROLLOUT.
+Return nil when ROLLOUT is unreadable or has none."
+  (car (agent-monitor-codex--read-rollout rollout)))
 
 ;;; --- Reply history ---
 
@@ -282,13 +308,14 @@ The databases are queried again only when one of them changed."
                        (puthash cwd (cons mtime data) agent-monitor-codex--enrich-cache)
                        data)))))))
     (when data
-      (setf (agent-monitor-session-session-id session) (nth 0 data)
-            (agent-monitor-session-title session) (nth 1 data)
-            (agent-monitor-session-model session) (nth 2 data)
-            (agent-monitor-session-last-prompt session) (nth 3 data)
-            ;; Read on every enrich: the rollout changes without the DB mtime.
-            (agent-monitor-session-last-reply session)
-            (agent-monitor-codex--read-last-reply (nth 4 data))))))
+      ;; Read on every enrich: the rollout changes without the DB mtime.
+      (let ((rollout (agent-monitor-codex--read-rollout (nth 4 data))))
+        (setf (agent-monitor-session-session-id session) (nth 0 data)
+              (agent-monitor-session-title session) (nth 1 data)
+              (agent-monitor-session-model session) (nth 2 data)
+              (agent-monitor-session-last-prompt session) (nth 3 data)
+              (agent-monitor-session-last-reply session) (car rollout)
+              (agent-monitor-session-context session) (cdr rollout))))))
 
 ;;; --- Recent prompts for detail view ---
 

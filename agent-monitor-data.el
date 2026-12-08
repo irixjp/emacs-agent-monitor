@@ -46,7 +46,9 @@
   ;; Non-nil while an OSC 7501 report sets the status.
   reported
   ;; What the agent last said when it finished a turn.
-  last-reply)
+  last-reply
+  ;; Tokens in the context window as of the last request, or nil.
+  context)
 
 ;;; --- Finding agents in vterm buffers ---
 

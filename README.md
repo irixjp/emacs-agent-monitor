@@ -6,14 +6,14 @@
 
 agent-monitor is an Emacs package that provides a dashboard for the AI coding agents (Claude Code, Codex, and Antigravity CLI `agy`) running in your vterm buffers.
 
-For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` / `DONE`), its working directory, model, last prompt, and what it is doing right now, and jumps to its vterm buffer.
+For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` / `DONE`), its working directory, model, tokens in its context window, last prompt, and what it is doing right now, and jumps to its vterm buffer.
 
 ## Features
 
 - List the Claude Code, Codex, and agy sessions running in vterm buffers
 - Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
 - Show what the agent is doing (`Now:`) and Claude subagents
-- Show session title, model name, working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
+- Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
 - Jump to the corresponding vterm buffer with `RET` / `o`
 - Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is `sqlite3` for Codex and agy, which a collection runs only after their databases change
 
@@ -186,19 +186,24 @@ The dashboard is meant to stay open in a small window, so by default
 
 | State | Card |
 |---|---|
-| `ASKING` | status line, `Path:`, one-line `Prompt:`, `Now:` (what it waits for) |
-| `DONE` | status line, `Path:`, one-line `Prompt:`, `Reply:` (the first lines of what the agent last said) |
-| `ERROR` | status line, `Path:`, one-line `Prompt:`, `Now:` |
-| `BUSY` | status line, `Now:` (what it is doing) |
+| `ASKING` | status line, `Path:`, `Model:`, one-line `Prompt:`, `Now:` (what it waits for) |
+| `DONE` | status line, `Path:`, `Model:`, one-line `Prompt:`, `Reply:` (the first lines of what the agent last said) |
+| `ERROR` | status line, `Path:`, `Model:`, one-line `Prompt:`, `Now:` |
+| `BUSY` | status line, `Model:`, `Now:` (what it is doing) |
 | `IDLE` / `RUNNING` | status line only |
 
 `ASKING` cards are tinted (`agent-monitor-card-asking`) so the cards
 waiting on you stand out. The
-model and the full reply are in the detail view (`D`). Sessions that have
+full reply is in the detail view (`D`). Sessions that have
 been `IDLE` longer than `agent-monitor-dashboard-stale-after` (30 minutes)
 collapse into one summary line; `i` shows them. `v` switches to the full
 cards, which show `Path:`, `Model:`, `Prompt:`, and `Now:` in every state
 (`Model:` and `Now:` when known).
+
+The `Model:` line also shows the tokens in the context window as of the
+agent's last request: `Model: claude-opus-5-5  Context: 84.6K`. It is
+left out until the first reply of a session (and after `/clear`), and
+for agy.
 
 `Reply:` is shown only for `DONE`, in both views: it is the result of the
 turn that just ended. While an agent works or asks, the reply on record is
@@ -256,6 +261,7 @@ agy's data directory is `agent-monitor-agy-dirs` (default
 | Working directory | `lsof`. For Claude, the `cwd` in `sessions/<pid>.json` in its config dir takes precedence once the file exists. |
 | Status, Claude's `Now:`, subagents | OSC 7501 reports the agent sends to the terminal |
 | Title, model, last prompt, last reply | Claude: the JSONL transcript. Codex: `state_5.sqlite` and `thread_history_1.sqlite` (opened read-only), and the rollout file. agy: title from `conversation_summaries.db` (opened read-only), last prompt from `history.jsonl`; no model or reply (agy stores them only in protobuf blobs). |
+| Tokens in the context window | Claude: the `usage` of the newest assistant message in the transcript (input, cache-write, and cache-read tokens). Codex: `last_token_usage.total_tokens` of the newest `token_count` event in the rollout file. agy: none. |
 | Codex's `Now:` | The record written by `hooks/codex-activity.sh` (optional) |
 
 `ps` and `lsof` run asynchronously. The agent's data is read again when the

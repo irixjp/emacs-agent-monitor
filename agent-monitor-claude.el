@@ -5,7 +5,8 @@
 ;; session id, working directory, and name come from
 ;; sessions/<pid>.json, which Claude writes at startup in its config
 ;; directory.  Title, model, last prompt, and last reply come from the
-;; JSONL transcript, which Claude creates with the first prompt.
+;; JSONL transcript, which Claude creates with the first prompt, and so
+;; do the tokens in the context window.
 
 ;;; Code:
 
@@ -171,11 +172,26 @@ full on every enrich cycle."
       (mapconcat #'identity (nreverse texts) "\n")))
    (t "")))
 
+(defun agent-monitor-claude--context-used (msg)
+  "Return the tokens in the context window that assistant MSG's usage reports.
+That is the input of its request: new, cache-written, and cache-read
+tokens.  Return nil when MSG has no usage or it is all zero."
+  (let* ((usage (alist-get 'usage msg))
+         (used (and usage
+                    (apply #'+ (mapcar (lambda (key)
+                                         (let ((n (alist-get key usage)))
+                                           (if (numberp n) n 0)))
+                                       '(input_tokens
+                                         cache_creation_input_tokens
+                                         cache_read_input_tokens))))))
+    (and used (> used 0) used)))
+
 (defun agent-monitor-claude--extract-summary (entries)
-  "Extract title, last-prompt, model, and last reply from ENTRIES.
+  "Extract title, last-prompt, model, last reply, and context from ENTRIES.
 The last reply is the text of the newest assistant message that ended
-its turn (`end_turn'), i.e. what the agent finally said."
-  (let (title last-prompt last-human-prompt model reply)
+its turn (`end_turn'), i.e. what the agent finally said.  The context
+is the tokens the newest main (not subagent) assistant message used."
+  (let (title last-prompt last-human-prompt model reply used)
     (dolist (entry (reverse entries))
       (let ((type (alist-get 'type entry)))
         (cond
@@ -187,6 +203,8 @@ its turn (`end_turn'), i.e. what the agent finally said."
           (let ((msg (alist-get 'message entry)))
             (unless model
               (setq model (alist-get 'model msg)))
+            (unless (or used (eq (alist-get 'isSidechain entry) t))
+              (setq used (agent-monitor-claude--context-used msg)))
             (when (and (not reply)
                        (equal (alist-get 'stop_reason msg) "end_turn"))
               (let ((text (string-trim (agent-monitor-claude--extract-text
@@ -203,7 +221,8 @@ its turn (`end_turn'), i.e. what the agent finally said."
     `((title . ,title)
       (last-prompt . ,(or last-human-prompt last-prompt))
       (model . ,model)
-      (last-reply . ,reply))))
+      (last-reply . ,reply)
+      (context-used . ,used))))
 
 ;;; --- Reply history ---
 
@@ -244,7 +263,8 @@ are parsed only when a quick look says they may be one of these."
 ;;; --- Enrich ---
 
 (defvar agent-monitor-claude--enrich-cache (make-hash-table :test 'equal)
-  "Cache keyed by session-id.  Values: (mtime title last-prompt model reply).")
+  "Cache keyed by session-id.
+Values: (mtime title last-prompt model reply context-used).")
 
 (defun agent-monitor-claude-enrich (session)
   "Fill in SESSION from its session file and transcript.
@@ -270,13 +290,15 @@ The transcript is parsed again only when its modification time changed."
                             (data (list (or (alist-get 'title summary) "")
                                         (or (alist-get 'last-prompt summary) "")
                                         (or (alist-get 'model summary) "")
-                                        (alist-get 'last-reply summary))))
+                                        (alist-get 'last-reply summary)
+                                        (alist-get 'context-used summary))))
                        (puthash sid (cons mtime data) agent-monitor-claude--enrich-cache)
                        data))))
         (setf (agent-monitor-session-title session) (nth 0 data)
               (agent-monitor-session-last-prompt session) (nth 1 data)
               (agent-monitor-session-model session) (nth 2 data)
-              (agent-monitor-session-last-reply session) (nth 3 data))))))
+              (agent-monitor-session-last-reply session) (nth 3 data)
+              (agent-monitor-session-context session) (nth 4 data))))))
 
 ;;; --- Detail ---
 

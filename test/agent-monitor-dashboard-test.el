@@ -89,18 +89,18 @@
                 :last-prompt "do it" :state-since now))
          (busy (make-agent-monitor-session
                 :type "codex" :pid 3 :status "busy" :title "work" :cwd "/tmp/b"
+                :model "gpt" :context 41700
                 :activity "Writing foo.el" :last-prompt "p" :state-since now))
          (idle (make-agent-monitor-session
                 :type "claude" :pid 4 :status "idle" :title "rest" :cwd "/tmp/i"
                 :last-prompt "p" :state-since now))
          (text (agent-monitor-dashboard-test--render (list asking done busy idle))))
-    ;; ASKING: details, one-line prompt, no Model line.
-    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nPrompt: please clean\nNow: approve Bash: rm x\n" text))
-    (should-not (string-match-p "^Model:" text))
+    ;; ASKING: details, model, one-line prompt.
+    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nModel: m\nPrompt: please clean\nNow: approve Bash: rm x\n" text))
     ;; DONE: Markdown scaffolding dropped from the reply.
     (should (string-match-p "\\[DONE 0:0[0-9]\\] claude: fin\nPath: /tmp/d\nPrompt: do it\nReply: 結果\n       code\n       全部終わりました。 …\n" text))
-    ;; BUSY: what it is doing only.  IDLE: one line.
-    (should (string-match-p "\\[BUSY 0:0[0-9]\\] codex: work\nNow: Writing foo.el\n─" text))
+    ;; BUSY: model and context, and what it is doing.  IDLE: one line.
+    (should (string-match-p "\\[BUSY 0:0[0-9]\\] codex: work\nModel: gpt  Context: 41.7K\nNow: Writing foo.el\n─" text))
     (should (string-match-p "\\[IDLE 0:0[0-9]\\] claude: rest\n\\'" text))
     ;; Full view: Path, Model, Prompt, Now, in that order.
     (should (string-match-p
@@ -171,6 +171,24 @@
     (should (equal (alist-get 'last-reply summary) "新しい応答\n二段落目"))
     (should (equal (alist-get 'model summary) "m2"))
     (should (equal (alist-get 'last-prompt summary) "次の依頼"))))
+
+(ert-deftest agent-monitor-dashboard-test-claude-context ()
+  (require 'agent-monitor-claude)
+  (let* ((lines '("{\"type\":\"assistant\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":5,\"cache_creation_input_tokens\":1000,\"cache_read_input_tokens\":40000,\"output_tokens\":300}}}"
+                  "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":9,\"cache_read_input_tokens\":9000}}}"
+                  "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}"))
+         (entries (mapcar (lambda (l) (json-parse-string l :object-type 'alist)) lines)))
+    ;; The newest main message with usage; subagent and all-zero usage skipped.
+    (should (equal (alist-get 'context-used
+                              (agent-monitor-claude--extract-summary entries))
+                   41005))
+    (should-not (alist-get 'context-used (agent-monitor-claude--extract-summary nil)))))
+
+(ert-deftest agent-monitor-dashboard-test-tokens-string ()
+  (should (equal (agent-monitor-dashboard--tokens-string 41700) "41.7K"))
+  (should (equal (agent-monitor-dashboard--tokens-string 200000) "200K"))
+  (should (equal (agent-monitor-dashboard--tokens-string 950) "950"))
+  (should (equal (agent-monitor-dashboard--tokens-string 1250000) "1.2M")))
 
 (ert-deftest agent-monitor-dashboard-test-claude-reply-behind-large-entry ()
   ;; Claude writes a large attachment entry right after the final reply; the

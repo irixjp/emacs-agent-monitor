@@ -88,6 +88,20 @@ no -wal/-shm files, like a home whose last Codex exited cleanly."
           (should-not (agent-monitor-codex--read-last-reply "/nonexistent.jsonl")))
       (delete-file file))))
 
+(ert-deftest agent-monitor-codex-test-read-rollout-context ()
+  (let ((file (make-temp-file "rollout" nil ".jsonl")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":1000},\"model_context_window\":475000}}}\n"
+                    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"済み\"}}\n"
+                    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":56643},\"model_context_window\":475000}}}\n"
+                    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":null,\"rate_limits\":{}}}\n"))
+          ;; The newest token_count with usage; one without info is skipped.
+          (should (equal (agent-monitor-codex--read-rollout file)
+                         '("済み" . 56643))))
+      (delete-file file))))
+
 (defun agent-monitor-codex-test--run-hook (home json)
   "Feed JSON to hooks/codex-activity.sh with CODEX_HOME=HOME."
   (with-temp-buffer

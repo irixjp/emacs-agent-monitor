@@ -258,7 +258,8 @@ Sessions with the same status keep their relative order."
 (defun agent-monitor-dashboard--card-format (session)
   "Return how SESSION's card is drawn: `full', `detail', `busy', or `line'.
 In the compact view, cards that need a look (ASKING, DONE, ERROR) get
-details, BUSY gets what it is doing, and the rest get a single line."
+details, BUSY gets its model and what it is doing, and the rest get a
+single line."
   (let ((status (agent-monitor-session-status session)))
     (cond
      ((not agent-monitor-dashboard-compact) 'full)
@@ -307,6 +308,29 @@ LINES is a string or a list of strings.  Cut text ends with an ellipsis."
     (dolist (line (cdr shown))
       (insert indent line "\n"))))
 
+(defun agent-monitor-dashboard--tokens-string (n)
+  "Return token count N in short form: 950, 41.7K, 200K, 1M."
+  (let ((short (lambda (x unit)
+                 (concat (replace-regexp-in-string
+                          "\\.0\\'" "" (format "%.1f" x))
+                         unit))))
+    (cond ((>= n 1000000) (funcall short (/ n 1000000.0) "M"))
+          ((>= n 1000) (funcall short (/ n 1000.0) "K"))
+          (t (number-to-string n)))))
+
+(defun agent-monitor-dashboard--insert-model (model context)
+  "Insert the line with MODEL and CONTEXT (tokens), if either is known."
+  (let ((parts (delq nil
+                     (list (unless (string-empty-p model)
+                             (concat (propertize "Model: " 'face 'agent-monitor-label)
+                                     model))
+                           (when context
+                             (concat (propertize "Context: " 'face 'agent-monitor-label)
+                                     (agent-monitor-dashboard--tokens-string
+                                      context)))))))
+    (when parts
+      (insert (mapconcat #'identity parts "  ") "\n"))))
+
 (defun agent-monitor-dashboard--render-session (session width)
   "Render SESSION as a card into the current buffer.
 WIDTH is the available window width.  The card's shape follows
@@ -320,6 +344,7 @@ WIDTH is the available window width.  The card's shape follows
          (title (or (agent-monitor-session-title session) ""))
          (cwd (abbreviate-file-name (or (agent-monitor-session-cwd session) "")))
          (model (or (agent-monitor-session-model session) ""))
+         (context (agent-monitor-session-context session))
          (prompt (or (agent-monitor-session-last-prompt session) ""))
          (activity (agent-monitor-session-activity session))
          (reply (agent-monitor-session-last-reply session))
@@ -339,8 +364,7 @@ WIDTH is the available window width.  The card's shape follows
     (pcase shape
       ('full
        (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
-       (unless (string-empty-p model)
-         (insert (propertize "Model: " 'face 'agent-monitor-label) model "\n"))
+       (agent-monitor-dashboard--insert-model model context)
        (agent-monitor-dashboard--insert-field
         "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width 3)
        (when (and activity (not (string-empty-p activity)))
@@ -350,6 +374,7 @@ WIDTH is the available window width.  The card's shape follows
           "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
       ('detail
        (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
+       (agent-monitor-dashboard--insert-model model context)
        (unless (string-empty-p prompt)
          (agent-monitor-dashboard--insert-field "Prompt: " prompt width 1))
        (when (and activity (not (string-empty-p activity))
@@ -359,6 +384,7 @@ WIDTH is the available window width.  The card's shape follows
          (agent-monitor-dashboard--insert-field
           "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
       ('busy
+       (agent-monitor-dashboard--insert-model model context)
        (when (and activity (not (string-empty-p activity)))
          (agent-monitor-dashboard--insert-field "Now: " activity width 1))))
     ;; Subagents reported as OSC 7501 child records
@@ -582,6 +608,7 @@ before the final reply.")
         (agent-monitor-session-model session)
         (agent-monitor-session-last-prompt session)
         (agent-monitor-session-last-reply session)
+        (agent-monitor-session-context session)
         (agent-monitor-session-activity session)))
 
 (defun agent-monitor-dashboard--recheck (session)
