@@ -107,10 +107,19 @@ same turn is not included. agy has no reply on record.
 
 In that buffer, listed at its top, `s` writes a prompt to the same agent,
 as in the dashboard, and the reply buffer goes back to the dashboard
-once it is sent; `g`
-redraws it from the dashboard's latest data (it does not update by
-itself); `q` goes back. These keys take precedence over those of
-`gfm-view-mode`.
+once it is sent; `P` shows the reply before, and `N` the one after, each
+under the prompt it answered (the header says how many turns back); `g`
+reads the transcript again and shows the newest reply (the buffer does
+not update by itself); `q` goes back. These keys take precedence over
+those of `gfm-view-mode`.
+
+Past replies come from Claude's transcript and Codex's rollout file,
+read backward from the end 256 KB at a time
+(`agent-monitor-data-history-chunk`), only as far as the reply asked
+for, so a long session does not have to be read whole. A reply's
+prompt is looked for up to 8 MB further back; a turn whose tools
+printed more than that shows `Prompt: (too far back to find)`. agy
+keeps no replies, so `P` has nothing to go back to.
 
 The hooks of `text-mode`, `markdown-mode`, `gfm-mode`, and
 `gfm-view-mode` do not run in the reply buffer, and the buffer does not

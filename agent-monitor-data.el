@@ -22,6 +22,8 @@
 (declare-function agent-monitor-codex-activity "agent-monitor-codex")
 (declare-function agent-monitor-agy-enrich "agent-monitor-agy")
 (declare-function agent-monitor-agy-detail "agent-monitor-agy")
+(declare-function agent-monitor-claude-history "agent-monitor-claude")
+(declare-function agent-monitor-codex-history "agent-monitor-codex")
 
 (cl-defstruct agent-monitor-session
   type
@@ -354,6 +356,101 @@ record, cannot leak a stale state.  Without a report the status is
   "Re-read SESSION's agent data, then set its status from OSC 7501."
   (agent-monitor-data--enrich session)
   (agent-monitor-data-apply-osc session))
+
+;;; --- Reply history ---
+
+(defvar agent-monitor-data-history-chunk 262144
+  "Bytes of a transcript read at a time when going back through replies.")
+
+(defconst agent-monitor-data--history-prompt-chunks 32
+  "Extra chunks read at most to find the prompt of a reply.
+A turn whose tools printed more than this is shown without its prompt.")
+
+(cl-defstruct (agent-monitor-history
+               (:constructor agent-monitor-data--new-history))
+  ;; File read backward from its end.
+  file
+  ;; Function from a line of FILE to (reply . TEXT), (prompt . TEXT), or nil.
+  classify
+  ;; Byte where the part read so far begins; 0 once all is read.
+  offset
+  ;; Events read so far, oldest first.
+  events)
+
+(defun agent-monitor-data-make-history (file classify)
+  "Return a history of FILE, whose lines CLASSIFY turns into events.
+Nothing is read until a turn is asked for."
+  (agent-monitor-data--new-history
+   :file file :classify classify
+   :offset (file-attribute-size (file-attributes file))))
+
+(defun agent-monitor-data--read-lines-before (file end bytes)
+  "Return (START . LINES), the whole lines of FILE that end by byte END.
+At most BYTES are read, more if one line is longer; START is the byte
+where the first line begins.  LINES are decoded as UTF-8, oldest first."
+  (let (result)
+    (while (not result)
+      (let ((beg (max 0 (- end bytes))))
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert-file-contents-literally file nil beg end)
+          (goto-char (point-min))
+          ;; The last byte ends the line before END; a line starts
+          ;; only after an earlier newline.
+          (if (or (= beg 0) (search-forward "\n" (1- (point-max)) t))
+              (setq result
+                    (cons (+ beg (1- (point)))
+                          (split-string
+                           (decode-coding-string
+                            (buffer-substring (point) (point-max)) 'utf-8)
+                           "\n" t)))
+            (setq bytes (* 2 bytes))))))
+    result))
+
+(defun agent-monitor-data--history-load (history)
+  "Read the chunk of HISTORY's file before what is read.
+Return non-nil if there was more to read."
+  (let ((offset (agent-monitor-history-offset history))
+        (file (agent-monitor-history-file history)))
+    (when (and offset (> offset 0) (file-readable-p file))
+      (let ((read (agent-monitor-data--read-lines-before
+                   file offset agent-monitor-data-history-chunk)))
+        (setf (agent-monitor-history-offset history) (car read)
+              (agent-monitor-history-events history)
+              (append (delq nil (mapcar (agent-monitor-history-classify history)
+                                        (cdr read)))
+                      (agent-monitor-history-events history)))
+        t))))
+
+(defun agent-monitor-data--history-turns (history)
+  "Return the turns read from HISTORY, newest first, as (PROMPT . REPLY).
+A reply's prompt is the last prompt before it; nil when that lies
+before what is read."
+  (let (prompt turns)
+    (dolist (event (agent-monitor-history-events history))
+      (if (eq (car event) 'prompt)
+          (setq prompt (cdr event))
+        (push (cons prompt (cdr event)) turns)))
+    turns))
+
+(defun agent-monitor-data-history-turn (history index)
+  "Return turn INDEX of HISTORY, 0 being the newest, or nil.
+Read back through the file as far as needed, and a little further for
+the turn's prompt."
+  (let ((turns (agent-monitor-data--history-turns history))
+        (extra agent-monitor-data--history-prompt-chunks))
+    (while (and (or (<= (length turns) index)
+                    (and (null (car (nth index turns)))
+                         (>= (setq extra (1- extra)) 0)))
+                (agent-monitor-data--history-load history))
+      (setq turns (agent-monitor-data--history-turns history)))
+    (nth index turns)))
+
+(defun agent-monitor-data-history (session)
+  "Return the reply history of SESSION, or nil if its agent keeps none."
+  (pcase (agent-monitor-session-type session)
+    ("claude" (agent-monitor-claude-history session))
+    ("codex" (agent-monitor-codex-history session))))
 
 ;;; --- Detail ---
 

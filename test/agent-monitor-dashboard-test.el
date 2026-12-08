@@ -431,7 +431,7 @@ once BODY reads it through (funcall SENT)."
                  (make-agent-monitor-session
                   :type "claude" :cwd "/tmp/w" :status "done"
                   :last-prompt "聞いた" :last-reply reply))))
-      (should (string-prefix-p "s:Send  g:Refresh  q:Back\n" text))
+      (should (string-prefix-p "s:Send  P/N:Older/Newer  g:Refresh  q:Back\n" text))
       (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n\n## 結論" text))
       (should (string-suffix-p (concat reply "\n") text))
       (should-not (string-match-p "previous turn" text)))
@@ -483,6 +483,84 @@ once BODY reads it through (funcall SENT)."
     (should (equal (funcall sent) (list (list vt "next" t) (list vt :return nil))))
     (should (equal (mapcar #'window-buffer (window-list)) (list dash)))
     (kill-buffer "*agent-monitor-reply*")))
+
+(ert-deftest agent-monitor-dashboard-test-reply-history ()
+  (let* ((file (make-temp-file "am-history" nil ".jsonl"))
+         (line (lambda (type text &optional stop)
+                 (json-serialize
+                  `((type . ,type)
+                    (message . ((role . ,type)
+                                ,@(and stop `((stop_reason . ,stop)))
+                                (content . ,(vector `((type . "text")
+                                                       (text . ,text))))))))))
+         (session (make-agent-monitor-session :type "claude" :cwd "/tmp"
+                                              :status "done" :last-reply "c"))
+         (agent-monitor-dashboard--sessions (list session)))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'utf-8-unix))
+            (with-temp-file file
+              (dolist (turn '(("依頼A" . "答えA") ("依頼B" . "答えB") ("依頼C" . "答えC")))
+                (insert (funcall line "user" (car turn)) "\n"
+                        (funcall line "assistant" (cdr turn) "end_turn") "\n"))))
+          (save-window-excursion
+            (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+                       (lambda () session))
+                      ((symbol-function 'agent-monitor-data-history)
+                       (lambda (_) (agent-monitor-data-make-history
+                                    file #'agent-monitor-claude--history-event))))
+              (agent-monitor-show-reply)
+              (with-current-buffer "*agent-monitor-reply*"
+                (unwind-protect
+                    (let ((shows (lambda (prompt reply)
+                                   (and (string-match-p (concat "^Prompt: " prompt "$")
+                                                        (buffer-string))
+                                        (string-match-p (concat "^" reply "$")
+                                                        (buffer-string))))))
+                      (should (string-match-p "P/N:Older/Newer" (buffer-string)))
+                      ;; The newest turn first.
+                      (should (funcall shows "依頼C" "答えC"))
+                      (should-not (string-match-p "turns? back" (buffer-string)))
+                      ;; `P' goes back, with each reply's prompt.
+                      (agent-monitor-reply-older)
+                      (should (funcall shows "依頼B" "答えB"))
+                      (should (string-match-p "(1 turn back)" (buffer-string)))
+                      (agent-monitor-reply-older)
+                      (should (funcall shows "依頼A" "答えA"))
+                      (should (string-match-p "(2 turns back)" (buffer-string)))
+                      ;; Nothing older: it stays.
+                      (agent-monitor-reply-older)
+                      (should (= agent-monitor-dashboard--reply-index 2))
+                      ;; `N' comes forward; `g' goes back to the newest.
+                      (agent-monitor-reply-newer)
+                      (should (funcall shows "依頼B" "答えB"))
+                      (agent-monitor-reply-refresh)
+                      (should (funcall shows "依頼C" "答えC"))
+                      (agent-monitor-reply-newer)
+                      (should (= agent-monitor-dashboard--reply-index 0)))
+                  (kill-buffer))))))
+      (delete-file file))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-without-history ()
+  ;; agy keeps no history: the card's last reply shows, and `P' says so.
+  (let* ((session (make-agent-monitor-session :type "agy" :cwd "/tmp"
+                                              :status "done" :last-prompt "p"))
+         (agent-monitor-dashboard--sessions (list session)))
+    (save-window-excursion
+      (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+                 (lambda () session)))
+        (agent-monitor-show-reply))
+      (with-current-buffer "*agent-monitor-reply*"
+        (unwind-protect
+            (progn
+              (should (string-match-p "No reply recorded" (buffer-string)))
+              (let ((said nil))
+                (cl-letf (((symbol-function 'message)
+                           (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+                  (agent-monitor-reply-older))
+                (should (equal said "No reply history for this agent")))
+              (should (= agent-monitor-dashboard--reply-index 0)))
+          (kill-buffer))))))
 
 ;; Runs only when markdown-mode is on `load-path', e.g. with
 ;; -L <dir of markdown-mode.el>; skipped otherwise.

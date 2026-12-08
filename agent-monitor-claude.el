@@ -205,6 +205,42 @@ its turn (`end_turn'), i.e. what the agent finally said."
       (model . ,model)
       (last-reply . ,reply))))
 
+;;; --- Reply history ---
+
+(defun agent-monitor-claude--history-event (line)
+  "Return (reply . TEXT) or (prompt . TEXT) for transcript LINE, or nil.
+A reply is an assistant message that ended its turn, as in the last
+reply on the card; a prompt is a user message that is not a tool result
+or a meta message.  Subagent (sidechain) messages are skipped.  Lines
+are parsed only when a quick look says they may be one of these."
+  (let ((kind (cond
+               ((string-match-p "\"isSidechain\":true" line) nil)
+               ((and (string-match-p "\"type\":\"assistant\"" line)
+                     (string-match-p "\"stop_reason\":\"end_turn\"" line))
+                'reply)
+               ((and (string-match-p "\"type\":\"user\"" line)
+                     (not (string-match-p
+                           "\"toolUseResult\"\\|\"tool_result\"\\|\"isMeta\":true"
+                           line)))
+                'prompt))))
+    (when kind
+      (let* ((entry (condition-case nil
+                        (json-parse-string line :object-type 'alist :null-object nil)
+                      (error nil)))
+             (text (and (equal (alist-get 'type entry)
+                               (if (eq kind 'reply) "assistant" "user"))
+                        (string-trim (agent-monitor-claude--extract-text
+                                      (alist-get 'content (alist-get 'message entry)))))))
+        (and text (not (string-empty-p text)) (cons kind text))))))
+
+(defun agent-monitor-claude-history (session)
+  "Return the reply history of SESSION's transcript, or nil."
+  (let* ((cwd (agent-monitor-session-cwd session))
+         (sid (agent-monitor-session-session-id session))
+         (file (and cwd sid (agent-monitor-claude--transcript-path cwd sid))))
+    (when (and file (file-readable-p file))
+      (agent-monitor-data-make-history file #'agent-monitor-claude--history-event))))
+
 ;;; --- Enrich ---
 
 (defvar agent-monitor-claude--enrich-cache (make-hash-table :test 'equal)

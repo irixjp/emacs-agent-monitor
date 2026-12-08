@@ -197,5 +197,125 @@
             (should-not (agent-monitor-session-title gone))))
       (kill-buffer dash))))
 
+;;; --- Reply history ---
+
+(defun agent-monitor-data-test--claude-line (type text &rest extra)
+  "Return a fictional Claude transcript line of TYPE saying TEXT.
+EXTRA is a plist: :stop for the stop reason, :sidechain, :tool, :meta."
+  (json-serialize
+   `((type . ,type)
+     ,@(and (plist-get extra :sidechain) '((isSidechain . t)))
+     ,@(and (plist-get extra :meta) '((isMeta . t)))
+     ,@(and (plist-get extra :tool) '((toolUseResult . ((ok . t)))))
+     (message . ((role . ,type)
+                 ,@(and (plist-get extra :stop) `((stop_reason . ,(plist-get extra :stop))))
+                 (content . ,(vector `((type . "text") (text . ,text)))))))))
+
+(defmacro agent-monitor-data-test--with-file (var lines &rest body)
+  "Run BODY with VAR bound to a temporary file of LINES."
+  (declare (indent 2))
+  `(let ((,var (make-temp-file "am-history" nil ".jsonl")))
+     (unwind-protect
+         (progn
+           (let ((coding-system-for-write 'utf-8-unix))
+             (with-temp-file ,var
+               (insert (mapconcat #'identity ,lines "\n") "\n")))
+           ,@body)
+       (delete-file ,var))))
+
+(defconst agent-monitor-data-test--claude-transcript
+  (list (agent-monitor-data-test--claude-line "user" "最初の依頼")
+        (agent-monitor-data-test--claude-line "assistant" "調べます" :stop "tool_use")
+        (agent-monitor-data-test--claude-line "user" "tool output" :tool t)
+        (agent-monitor-data-test--claude-line "assistant" "最初の答え" :stop "end_turn")
+        (agent-monitor-data-test--claude-line "user" "reminder" :meta t)
+        (agent-monitor-data-test--claude-line "user" "二つ目の依頼")
+        (agent-monitor-data-test--claude-line "assistant" "サブ" :stop "end_turn" :sidechain t)
+        (agent-monitor-data-test--claude-line "assistant" (make-string 300 ?長) :stop "end_turn")
+        (agent-monitor-data-test--claude-line "user" "三つ目の依頼"))
+  "A fictional transcript: two finished turns, and a third just asked.")
+
+(ert-deftest agent-monitor-data-test-history-turns ()
+  ;; Small chunks, so turns, and a prompt, lie across chunk borders, and
+  ;; one line is longer than a chunk.
+  (dolist (chunk '(64 200 1000000))
+    (agent-monitor-data-test--with-file file agent-monitor-data-test--claude-transcript
+      (let* ((agent-monitor-data-history-chunk chunk)
+             (h (agent-monitor-data-make-history
+                 file #'agent-monitor-claude--history-event)))
+        (should (equal (agent-monitor-data-history-turn h 0)
+                       (cons "二つ目の依頼" (make-string 300 ?長))))
+        (should (equal (agent-monitor-data-history-turn h 1)
+                       (cons "最初の依頼" "最初の答え")))
+        (should-not (agent-monitor-data-history-turn h 2))
+        (should (= (agent-monitor-history-offset h) 0))))))
+
+(ert-deftest agent-monitor-data-test-history-reads-only-what-it-needs ()
+  (agent-monitor-data-test--with-file file
+      (append (cl-loop for i below 50
+                       append (list (agent-monitor-data-test--claude-line
+                                     "user" (format "依頼 %d" i))
+                                    (agent-monitor-data-test--claude-line
+                                     "assistant" (format "答え %d" i) :stop "end_turn"))))
+    (let* ((agent-monitor-data-history-chunk 1024)
+           (h (agent-monitor-data-make-history
+               file #'agent-monitor-claude--history-event)))
+      (should (equal (agent-monitor-data-history-turn h 0) '("依頼 49" . "答え 49")))
+      ;; Only the end of the file has been read.
+      (should (> (agent-monitor-history-offset h) 0))
+      (should (equal (agent-monitor-data-history-turn h 49) '("依頼 0" . "答え 0"))))))
+
+(ert-deftest agent-monitor-data-test-codex-history-event ()
+  (let ((prompt (json-serialize '((type . "event_msg")
+                                  (payload . ((type . "user_message")
+                                              (message . " 直して "))))))
+        (reply (json-serialize '((type . "event_msg")
+                                 (payload . ((type . "task_complete")
+                                             (turn_id . "t1")
+                                             (last_agent_message . "直しました"))))))
+        (empty (json-serialize '((type . "event_msg")
+                                 (payload . ((type . "task_complete")
+                                             (last_agent_message . :null))))))
+        (other (json-serialize '((type . "response_item")
+                                 (payload . ((type . "message")
+                                             (text . "user_message")))))))
+    (should (equal (agent-monitor-codex--history-event prompt) '(prompt . "直して")))
+    ;; Codex versions without user_message events: the user message
+    ;; item, without the text Codex adds itself.
+    (dolist (case `(("頼みます" . "頼みます")
+                    ("# AGENTS.md instructions for /tmp" . nil)
+                    ("<environment_context>x</environment_context>" . nil)))
+      (should (equal (agent-monitor-codex--history-event
+                      (json-serialize
+                       `((type . "response_item")
+                         (payload . ((type . "message") (role . "user")
+                                     (content . ,(vector `((type . "input_text")
+                                                           (text . ,(car case))))))))))
+                     (and (cdr case) (cons 'prompt (cdr case))))))
+    (should (equal (agent-monitor-codex--history-event reply) '(reply . "直しました")))
+    (should-not (agent-monitor-codex--history-event empty))
+    (should-not (agent-monitor-codex--history-event other))))
+
+(ert-deftest agent-monitor-data-test-claude-history-finds-transcript ()
+  (let* ((dir (make-temp-file "am-claude" t))
+         (agent-monitor-claude-config-dirs (list dir))
+         (project (expand-file-name "projects/-tmp-w" dir))
+         (session (make-agent-monitor-session :type "claude" :cwd "/tmp/w"
+                                              :session-id "s1")))
+    (unwind-protect
+        (progn
+          (make-directory project t)
+          (let ((coding-system-for-write 'utf-8-unix))
+            (with-temp-file (expand-file-name "s1.jsonl" project)
+              (insert (mapconcat #'identity agent-monitor-data-test--claude-transcript "\n")
+                      "\n")))
+          (should (equal (agent-monitor-data-history-turn
+                          (agent-monitor-data-history session) 1)
+                         '("最初の依頼" . "最初の答え")))
+          ;; agy keeps no history.
+          (should-not (agent-monitor-data-history
+                       (make-agent-monitor-session :type "agy"))))
+      (delete-directory dir t))))
+
 (provide 'agent-monitor-data-test)
 ;;; agent-monitor-data-test.el ends here

@@ -1019,7 +1019,7 @@ its session up again by vterm buffer and agent type."
       session))
 
 (defconst agent-monitor-dashboard--reply-keybinding-hint
-  '((("s" . "Send") ("g" . "Refresh") ("q" . "Back")))
+  '((("s" . "Send") ("P/N" . "Older/Newer") ("g" . "Refresh") ("q" . "Back")))
   "Rows of (KEY . DESCRIPTION) shown at the top of the reply buffer.")
 
 (defun agent-monitor-dashboard--keep-faces (start end)
@@ -1033,12 +1033,17 @@ Font lock, as in `gfm-view-mode', clears `face' but keeps `font-lock-face'."
           (put-text-property pos next 'font-lock-face face))
         (setq pos next)))))
 
-(defun agent-monitor-dashboard--insert-reply (session)
-  "Insert the key hint, the header, and the full last reply of SESSION.
-The reply is inserted as written."
+(defun agent-monitor-dashboard--insert-reply (session &optional turn index)
+  "Insert the key hint, the header, and a full reply of SESSION.
+TURN, a (PROMPT . REPLY) from the session's history, is the INDEXth
+newest; without it, the session's last prompt and reply are shown.
+The reply is inserted as written, tables fitted to the window."
   (let* ((status (agent-monitor-session-status session))
-         (prompt (agent-monitor-session-last-prompt session))
-         (reply (agent-monitor-session-last-reply session))
+         (index (or index 0))
+         (prompt (if turn
+                     (or (car turn) "(too far back to find)")
+                   (agent-monitor-session-last-prompt session)))
+         (reply (if turn (cdr turn) (agent-monitor-session-last-reply session)))
          (win (or (get-buffer-window (current-buffer)) (selected-window)))
          (sep-width (max 1 (min (window-width win) 80)))
          (start (point)))
@@ -1051,10 +1056,15 @@ The reply is inserted as written."
                         'face 'agent-monitor-label)
             " "
             (abbreviate-file-name (or (agent-monitor-session-cwd session) ""))
+            (if (> index 0)
+                (propertize (format "  (%d turn%s back)" index (if (= index 1) "" "s"))
+                            'face 'agent-monitor-label)
+              "")
             "\n")
     (when (and prompt (not (string-empty-p prompt)))
       (insert (propertize "Prompt: " 'face 'agent-monitor-label) prompt "\n"))
-    (when (and reply (not (string-empty-p reply)) (not (equal status "done")))
+    (when (and reply (not (string-empty-p reply)) (= index 0)
+               (not (equal status "done")))
       (insert (propertize "(From the previous turn; the agent has not finished this one.)"
                           'face 'agent-monitor-label)
               "\n"))
@@ -1074,11 +1084,21 @@ The reply is inserted as written."
 One column is kept free so a row as wide as the window does not wrap."
   (max 1 (1- (window-body-width window))))
 
+(defvar-local agent-monitor-dashboard--reply-history nil
+  "Reply history of the reply buffer's session, or nil if it has none.")
+
+(defvar-local agent-monitor-dashboard--reply-index 0
+  "Which reply the reply buffer shows: 0 for the newest, 1 before it...")
+
 (defun agent-monitor-dashboard--render-reply (&optional keep-position)
   "Redraw the current reply buffer from the dashboard's latest data.
 With KEEP-POSITION, stay on the same line; otherwise go to the top."
   (let ((session (agent-monitor-dashboard--latest-session
                   agent-monitor-dashboard--reply-session))
+        (turn (and agent-monitor-dashboard--reply-history
+                   (agent-monitor-data-history-turn
+                    agent-monitor-dashboard--reply-history
+                    agent-monitor-dashboard--reply-index)))
         (line (line-number-at-pos))
         (win (or (get-buffer-window (current-buffer)) (selected-window)))
         (inhibit-read-only t))
@@ -1086,7 +1106,8 @@ With KEEP-POSITION, stay on the same line; otherwise go to the top."
           agent-monitor-dashboard--reply-width
           (agent-monitor-dashboard--reply-fit-width win))
     (erase-buffer)
-    (agent-monitor-dashboard--insert-reply session)
+    (agent-monitor-dashboard--insert-reply
+     session turn agent-monitor-dashboard--reply-index)
     (goto-char (point-min))
     (when keep-position
       (forward-line (1- line)))))
@@ -1139,14 +1160,46 @@ with its markup hidden; otherwise `agent-monitor-reply-mode'."
           (add-hook 'window-configuration-change-hook
                     #'agent-monitor-dashboard--reply-refit nil t)
           (setq agent-monitor-dashboard--reply-session session)
+          (agent-monitor-dashboard--reset-reply-history)
           (agent-monitor-dashboard--render-reply)
           (run-hooks 'agent-monitor-reply-hook))
         (pop-to-buffer-same-window buf)))))
 
+(defun agent-monitor-dashboard--reset-reply-history ()
+  "Start the reply buffer's history over, at the newest reply."
+  (setq agent-monitor-dashboard--reply-history
+        (agent-monitor-data-history
+         (agent-monitor-dashboard--latest-session
+          agent-monitor-dashboard--reply-session))
+        agent-monitor-dashboard--reply-index 0))
+
 (defun agent-monitor-reply-refresh ()
-  "Redraw the reply buffer from the dashboard's latest data."
+  "Redraw the reply buffer from the dashboard's latest data.
+The transcript is read again, and the newest reply is shown."
   (interactive)
+  (agent-monitor-dashboard--reset-reply-history)
   (agent-monitor-dashboard--render-reply))
+
+(defun agent-monitor-reply-older ()
+  "Show the reply before the one shown, with its prompt."
+  (interactive)
+  (let ((history agent-monitor-dashboard--reply-history)
+        (index (1+ agent-monitor-dashboard--reply-index)))
+    (if (and history (agent-monitor-data-history-turn history index))
+        (progn
+          (setq agent-monitor-dashboard--reply-index index)
+          (agent-monitor-dashboard--render-reply))
+      (message (if history "No older reply" "No reply history for this agent")))))
+
+(defun agent-monitor-reply-newer ()
+  "Show the reply after the one shown, with its prompt."
+  (interactive)
+  (if (> agent-monitor-dashboard--reply-index 0)
+      (progn
+        (setq agent-monitor-dashboard--reply-index
+              (1- agent-monitor-dashboard--reply-index))
+        (agent-monitor-dashboard--render-reply))
+    (message "This is the newest reply")))
 
 (defun agent-monitor-reply-send-prompt ()
   "Open a buffer to write a prompt for the agent whose reply is shown.
@@ -1160,6 +1213,8 @@ Once the prompt is sent, the reply buffer goes back to the dashboard."
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "s") #'agent-monitor-reply-send-prompt)
     (define-key map (kbd "g") #'agent-monitor-reply-refresh)
+    (define-key map (kbd "P") #'agent-monitor-reply-older)
+    (define-key map (kbd "N") #'agent-monitor-reply-newer)
     (define-key map (kbd "q") #'quit-window)
     map)
   "Keymap for `agent-monitor-reply-keys-mode'.")

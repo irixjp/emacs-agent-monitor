@@ -131,6 +131,63 @@ a turn ends.  Return nil when ROLLOUT is unreadable or has none."
               (beginning-of-line)))
           reply)))))
 
+;;; --- Reply history ---
+
+(defun agent-monitor-codex--user-text (payload)
+  "Return what the user typed in the user message PAYLOAD, or nil.
+Codex also records text it adds itself as user messages: the
+AGENTS.md instructions and tagged blocks such as <environment_context>.
+Those are left out."
+  (let ((texts nil))
+    (mapc (lambda (content)
+            (let ((text (alist-get 'text content)))
+              (when (and (equal (alist-get 'type content) "input_text")
+                         (stringp text)
+                         (not (string-prefix-p "<" (string-trim-left text)))
+                         (not (string-prefix-p "# AGENTS.md" (string-trim-left text))))
+                (push text texts))))
+          (alist-get 'content payload))
+    (and texts (mapconcat #'identity (nreverse texts) "\n"))))
+
+(defun agent-monitor-codex--history-event (line)
+  "Return (reply . TEXT) or (prompt . TEXT) for rollout LINE, or nil.
+A reply is the last agent message of a finished turn (`task_complete'),
+as in the last reply on the card.  A prompt is a `user_message' event,
+or, in Codex versions that write none, a user message item."
+  (let ((kind (cond ((string-match-p "\"task_complete\"" line) 'reply)
+                    ((or (string-match-p "\"user_message\"" line)
+                         (string-match-p "\"role\":\"user\"" line))
+                     'prompt))))
+    (when kind
+      (let* ((obj (condition-case nil
+                      (json-parse-string line :object-type 'alist :null-object nil)
+                    (error nil)))
+             (type (alist-get 'type obj))
+             (payload (alist-get 'payload obj))
+             (ptype (alist-get 'type payload))
+             (text (cond
+                    ((eq kind 'reply)
+                     (and (equal type "event_msg")
+                          (equal ptype "task_complete")
+                          (alist-get 'last_agent_message payload)))
+                    ((and (equal type "event_msg") (equal ptype "user_message"))
+                     (alist-get 'message payload))
+                    ((and (equal type "response_item") (equal ptype "message")
+                          (equal (alist-get 'role payload) "user"))
+                     (agent-monitor-codex--user-text payload)))))
+        (and (stringp text)
+             (not (string-empty-p (string-trim text)))
+             (cons kind (string-trim text)))))))
+
+(defun agent-monitor-codex-history (session)
+  "Return the reply history of SESSION's rollout file, or nil.
+The rollout is the one of the thread the card shows."
+  (let* ((cwd (agent-monitor-session-cwd session))
+         (cached (and cwd (gethash cwd agent-monitor-codex--enrich-cache)))
+         (rollout (nth 4 (cdr cached))))
+    (when (and (stringp rollout) (file-readable-p rollout))
+      (agent-monitor-data-make-history rollout #'agent-monitor-codex--history-event))))
+
 ;;; --- Activity from the agent-monitor Codex hook ---
 
 (defconst agent-monitor-codex--activity-dir "agent-monitor-activity"
