@@ -341,20 +341,20 @@ WIDTH is the available window width.  The card's shape follows
        (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
        (unless (string-empty-p model)
          (insert (propertize "Model: " 'face 'agent-monitor-label) model "\n"))
-       (when (and activity (not (string-empty-p activity)))
-         (agent-monitor-dashboard--insert-field "Now: " activity width 2))
        (agent-monitor-dashboard--insert-field
         "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width 3)
+       (when (and activity (not (string-empty-p activity)))
+         (agent-monitor-dashboard--insert-field "Now: " activity width 2))
        (when (and reply (equal status "done"))
          (agent-monitor-dashboard--insert-field
           "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
       ('detail
        (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
+       (unless (string-empty-p prompt)
+         (agent-monitor-dashboard--insert-field "Prompt: " prompt width 1))
        (when (and activity (not (string-empty-p activity))
                   (member status '("waiting" "error")))
          (agent-monitor-dashboard--insert-field "Now: " activity width 2))
-       (unless (string-empty-p prompt)
-         (agent-monitor-dashboard--insert-field "Prompt: " prompt width 1))
        (when (and reply (equal status "done"))
          (agent-monitor-dashboard--insert-field
           "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
@@ -732,7 +732,7 @@ reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
                 agent-monitor-dashboard--prompt-return return
                 header-line-format '(:eval (agent-monitor-dashboard--prompt-header))))
         (pop-to-buffer buf '((display-buffer-below-selected)
-                             (window-height . 10))))))))
+                             (window-height . 15))))))))
 
 (defun agent-monitor-send-prompt ()
   "Open a buffer to write a prompt for the agent of the session at point.

@@ -177,9 +177,9 @@ The dashboard is meant to stay open in a small window, so by default
 
 | State | Card |
 |---|---|
-| `ASKING` | status line, `Path:`, `Now:` (what it waits for), one-line `Prompt:` |
+| `ASKING` | status line, `Path:`, one-line `Prompt:`, `Now:` (what it waits for) |
 | `DONE` | status line, `Path:`, one-line `Prompt:`, `Reply:` (the first lines of what the agent last said) |
-| `ERROR` | status line, `Path:`, `Now:`, one-line `Prompt:` |
+| `ERROR` | status line, `Path:`, one-line `Prompt:`, `Now:` |
 | `BUSY` | status line, `Now:` (what it is doing) |
 | `IDLE` / `RUNNING` | status line only |
 
@@ -188,7 +188,7 @@ waiting on you stand out. The
 model and the full reply are in the detail view (`D`). Sessions that have
 been `IDLE` longer than `agent-monitor-dashboard-stale-after` (30 minutes)
 collapse into one summary line; `i` shows them. `v` switches to the full
-cards, which show `Path:`, `Model:`, `Now:`, and `Prompt:` in every state
+cards, which show `Path:`, `Model:`, `Prompt:`, and `Now:` in every state
 (`Model:` and `Now:` when known).
 
 `Reply:` is shown only for `DONE`, in both views: it is the result of the

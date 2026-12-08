@@ -95,16 +95,17 @@
                 :last-prompt "p" :state-since now))
          (text (agent-monitor-dashboard-test--render (list asking done busy idle))))
     ;; ASKING: details, one-line prompt, no Model line.
-    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nNow: approve Bash: rm x\nPrompt: please clean\n" text))
+    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nPrompt: please clean\nNow: approve Bash: rm x\n" text))
     (should-not (string-match-p "^Model:" text))
     ;; DONE: Markdown scaffolding dropped from the reply.
     (should (string-match-p "\\[DONE 0:0[0-9]\\] claude: fin\nPath: /tmp/d\nPrompt: do it\nReply: 結果\n       code\n       全部終わりました。 …\n" text))
     ;; BUSY: what it is doing only.  IDLE: one line.
     (should (string-match-p "\\[BUSY 0:0[0-9]\\] codex: work\nNow: Writing foo.el\n─" text))
     (should (string-match-p "\\[IDLE 0:0[0-9]\\] claude: rest\n\\'" text))
-    ;; Full view keeps the old card.
-    (should (string-match-p "^Model: m$"
-                            (agent-monitor-dashboard-test--render (list asking) 'full)))))
+    ;; Full view: Path, Model, Prompt, Now, in that order.
+    (should (string-match-p
+             "\nPath: /tmp/a\nModel: m\nPrompt: please clean\nNow: approve Bash: rm x\n"
+             (agent-monitor-dashboard-test--render (list asking) 'full)))))
 
 (ert-deftest agent-monitor-dashboard-test-quiet-idle-collapses ()
   (let* ((old (- (float-time) 4000))
