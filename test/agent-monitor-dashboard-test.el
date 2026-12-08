@@ -459,6 +459,14 @@ once BODY reads it through (funcall SENT)."
              (agent-monitor-dashboard-test--reply-text
               (make-agent-monitor-session :type "claude" :status "busy"
                                           :last-reply reply))))
+    ;; A question asked in the current turn is not the previous turn's.
+    (with-temp-buffer
+      (agent-monitor-dashboard--insert-reply
+       (make-agent-monitor-session :type "claude" :status "blocked"
+                                   :last-reply reply)
+       '("依頼" . "候補は A と B です。") 0)
+      (should (string-match-p "^候補は A と B です。$" (buffer-string)))
+      (should-not (string-match-p "previous turn" (buffer-string))))
     ;; No reply (agy).
     (should (string-match-p
              "No reply recorded"
@@ -484,14 +492,15 @@ once BODY reads it through (funcall SENT)."
 
 (ert-deftest agent-monitor-dashboard-test-reply-open-send-quit ()
   (agent-monitor-dashboard-test--with-prompt (session sent)
-    ;; `r' shows the reply in the same window; `q' goes back.
+    ;; `r' shows the reply in the same window; `q' kills it and goes back.
     (agent-monitor-show-reply)
     (should (equal (buffer-name (window-buffer)) "*agent-monitor-reply*"))
     (should (string-match-p "^answer$" (buffer-string)))
-    (quit-window)
+    (agent-monitor-reply-quit)
     (should (eq (window-buffer) dash))
+    (should-not (get-buffer "*agent-monitor-reply*"))
     ;; `s' in the reply buffer opens the prompt buffer; once sent, the
-    ;; reply buffer goes back to the dashboard.
+    ;; reply buffer is killed, going back to the dashboard.
     (agent-monitor-show-reply)
     (agent-monitor-dashboard-test--report vt "done")
     (agent-monitor-reply-send-prompt)
@@ -500,7 +509,7 @@ once BODY reads it through (funcall SENT)."
     (agent-monitor-prompt-send)
     (should (equal (funcall sent) (list (list vt "next" t) (list vt :return nil))))
     (should (equal (mapcar #'window-buffer (window-list)) (list dash)))
-    (kill-buffer "*agent-monitor-reply*")))
+    (should-not (get-buffer "*agent-monitor-reply*"))))
 
 (ert-deftest agent-monitor-dashboard-test-reply-history ()
   (let* ((file (make-temp-file "am-history" nil ".jsonl"))
@@ -608,7 +617,7 @@ once BODY reads it through (funcall SENT)."
               (should reply-ran)
               (should agent-monitor-reply-keys-mode)
               ;; The reply buffer's keys win over `gfm-view-mode''s.
-              (should (eq (key-binding (kbd "q")) #'quit-window))
+              (should (eq (key-binding (kbd "q")) #'agent-monitor-reply-quit))
               (should (eq (key-binding (kbd "s")) #'agent-monitor-reply-send-prompt))
               (should (eq (key-binding (kbd "g")) #'agent-monitor-reply-refresh))
               ;; Markup is hidden once fontified.
@@ -670,16 +679,36 @@ once BODY reads it through (funcall SENT)."
         (should (equal (funcall column 3) "確度確認済み推測"))))))
 
 (ert-deftest agent-monitor-dashboard-test-fit-table-leaves-others ()
-  (let ((narrow "前\n\n| a | b |\n|---|---|\n| **x** | y |\n\n後")
-        (code (concat "```\n" agent-monitor-dashboard-test--wide-table "\n```")))
-    ;; A table that fits, with its markup, and a table in code, stay.
-    (should (equal (agent-monitor-dashboard--fit-tables narrow 40) narrow))
+  (let ((code (concat "```\n" agent-monitor-dashboard-test--wide-table "\n```")))
+    ;; A table in code stays.
     (should (equal (agent-monitor-dashboard--fit-tables code 40) code))
     ;; Text around a fitted table is kept.
     (let ((out (agent-monitor-dashboard--fit-tables
                 (concat "前\n" agent-monitor-dashboard-test--wide-table "\n後") 40)))
       (should (string-prefix-p "前\n| " out))
       (should (string-suffix-p " |\n後" out)))))
+
+(ert-deftest agent-monitor-dashboard-test-fit-table-pads-narrow ()
+  ;; A table that fits keeps its markup and colons, its cells padded by
+  ;; character width so the bars line up.
+  (should (equal (agent-monitor-dashboard--fit-tables
+                  (concat "前\n\n| モデル | 1 回目 |\n|---|--:|\n"
+                          "| qwen | 5/13 |\n| ornith | **10/13** |\n\n後")
+                  40)
+                 (concat "前\n\n"
+                         "| モデル | 1 回目    |\n"
+                         "|--------|----------:|\n"
+                         "| qwen   | 5/13      |\n"
+                         "| ornith | **10/13** |\n\n後")))
+  ;; A row with too few cells is filled; one with too many is cut.
+  (should (equal (agent-monitor-dashboard--fit-tables
+                  "| a | b |\n|---|---|\n| x |\n| y | z | w |" 40)
+                 "| a | b |\n|---|---|\n| x |   |\n| y | z |"))
+  ;; Markup counts toward the width: this table needs 10 columns, not 6.
+  (let ((table "| **ab** |\n|---|\n| c |"))
+    (should (equal (agent-monitor-dashboard--fit-tables table 10)
+                   "| **ab** |\n|--------|\n| c      |"))
+    (should-not (string-match-p "\\*" (agent-monitor-dashboard--fit-tables table 9)))))
 
 (ert-deftest agent-monitor-dashboard-test-table-column-widths ()
   ;; Short columns keep their width; the rest share what is left.
@@ -694,6 +723,14 @@ once BODY reads it through (funcall SENT)."
   (should (equal (agent-monitor-dashboard--table-column-widths '(20 20) 3)
                  (list agent-monitor-dashboard--table-min-width
                        agent-monitor-dashboard--table-min-width))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-fit-width ()
+  ;; Tables are fitted to the window's width less the margin.
+  (save-window-excursion
+    (delete-other-windows)
+    (should (= (agent-monitor-dashboard--reply-fit-width (selected-window))
+               (- (window-body-width) agent-monitor-dashboard--reply-table-margin)))
+    (should (= agent-monitor-dashboard--reply-table-margin 5))))
 
 (ert-deftest agent-monitor-dashboard-test-reply-refits-on-width-change ()
   (let* ((session (make-agent-monitor-session

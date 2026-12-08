@@ -728,9 +728,9 @@ In other states typed text could land in a pending question.")
   "Session the current prompt buffer sends to.")
 
 (defvar-local agent-monitor-dashboard--prompt-return nil
-  "(WINDOW . BUFFER) to quit once the prompt is sent, or nil.
-Set when the prompt buffer is opened from the reply buffer, which goes
-back to the dashboard after sending.")
+  "(WINDOW . BUFFER) to quit, killing BUFFER, once the prompt is sent.
+Set when the prompt buffer is opened from the reply buffer, which is
+killed after sending, going back to the dashboard; nil otherwise.")
 
 (defun agent-monitor-dashboard--prompt-header ()
   "Return the header line of the current prompt buffer."
@@ -792,7 +792,7 @@ sent."
         (when (and return
                    (window-live-p (car return))
                    (eq (window-buffer (car return)) (cdr return)))
-          (quit-window nil (car return)))
+          (quit-window t (car return)))
         (message "Sent to %s" (buffer-name vt)))))))
 
 (defun agent-monitor-prompt-cancel ()
@@ -960,9 +960,11 @@ table's original delimiter row."
 
 (defun agent-monitor-dashboard--fit-table (header delimiter rows width)
   "Return the lines of the table HEADER, DELIMITER, ROWS fitted to WIDTH.
-A table that fits is returned as it is.  Otherwise its cells are
-wrapped, without inline markup, to share WIDTH, and a rule separates
-the rows."
+A table that fits has its cells padded, markup included, so its bars
+line up: an agent often writes them unpadded.  `gfm-view-mode' shows
+each bar at its column in the text, hidden markup or not.  A table
+that does not fit has its cells wrapped, without inline markup, to
+share WIDTH, and a rule separates the rows."
   (let* ((head (agent-monitor-dashboard--table-cells header))
          (n (length head))
          (body (mapcar (lambda (row)
@@ -970,15 +972,23 @@ the rows."
                            (append (seq-take cells n)
                                    (make-list (max 0 (- n (length cells))) ""))))
                        rows))
+         (column-widths (lambda (table)
+                          (apply #'cl-mapcar
+                                 (lambda (&rest column)
+                                   (apply #'max (mapcar #'string-width column)))
+                                 table)))
+         (written (funcall column-widths (cons head body)))
          (table (mapcar (lambda (row)
                           (mapcar #'agent-monitor-dashboard--strip-inline-markup row))
                         (cons head body)))
-         (natural (apply #'cl-mapcar
-                         (lambda (&rest column)
-                           (apply #'max (mapcar #'string-width column)))
-                         table)))
-    (if (<= (+ 1 (apply #'+ (mapcar (lambda (w) (+ w 3)) natural))) width)
-        (cons header (cons delimiter rows))
+         (natural (funcall column-widths table)))
+    (if (<= (+ 1 (apply #'+ (mapcar (lambda (w) (+ w 3)) written))) width)
+        (cons (agent-monitor-dashboard--table-row head written)
+              (cons (agent-monitor-dashboard--table-rule
+                     written (agent-monitor-dashboard--table-cells delimiter))
+                    (mapcar (lambda (row)
+                              (agent-monitor-dashboard--table-row row written))
+                            body)))
       (let ((widths (agent-monitor-dashboard--table-column-widths
                      natural (- width 1 (* 3 n))))
             (first t)
@@ -997,8 +1007,9 @@ the rows."
         (nreverse lines)))))
 
 (defun agent-monitor-dashboard--fit-tables (text width)
-  "Return TEXT with each Markdown table wider than WIDTH fitted to it.
-Tables inside fenced code blocks are left alone."
+  "Return TEXT with each Markdown table fitted to WIDTH.
+See `agent-monitor-dashboard--fit-table'.  Tables inside fenced code
+blocks are left alone."
   (let ((lines (split-string text "\n"))
         (fence nil)
         out)
@@ -1064,7 +1075,8 @@ Font lock, as in `gfm-view-mode', clears `face' but keeps `font-lock-face'."
   "Insert the key hint, the header, and a full reply of SESSION.
 TURN, a (PROMPT . REPLY) from the session's history, is the INDEXth
 newest; without it, the session's last prompt and reply are shown.
-The reply is inserted as written, tables fitted to the window."
+The reply is inserted as written, tables lined up and fitted to the
+window."
   (let* ((status (agent-monitor-session-status session))
          (index (or index 0))
          (prompt (if turn
@@ -1090,8 +1102,11 @@ The reply is inserted as written, tables fitted to the window."
             "\n")
     (when (and prompt (not (string-empty-p prompt)))
       (insert (propertize "Prompt: " 'face 'agent-monitor-label) prompt "\n"))
+    ;; Only the card's reply is from a finished turn; a question asked
+    ;; in the current turn is not.
     (when (and reply (not (string-empty-p reply)) (= index 0)
-               (not (equal status "done")))
+               (not (equal status "done"))
+               (equal reply (agent-monitor-session-last-reply session)))
       (insert (propertize "(From the previous turn; the agent has not finished this one.)"
                           'face 'agent-monitor-label)
               "\n"))
@@ -1106,10 +1121,17 @@ The reply is inserted as written, tables fitted to the window."
 (defvar-local agent-monitor-dashboard--reply-width nil
   "Width the reply buffer's tables were last fitted to.")
 
+(defconst agent-monitor-dashboard--reply-table-margin 5
+  "Columns kept free to the right of a table fitted in the reply buffer.
+A row as wide as the window would wrap, and a table can come out wider
+than its character widths say (for example, with characters a font
+draws wider than `string-width' counts).")
+
 (defun agent-monitor-dashboard--reply-fit-width (window)
   "Return the width tables are fitted to in WINDOW.
-One column is kept free so a row as wide as the window does not wrap."
-  (max 1 (1- (window-body-width window))))
+`agent-monitor-dashboard--reply-table-margin' columns are kept free."
+  (max 1 (- (window-body-width window)
+            agent-monitor-dashboard--reply-table-margin)))
 
 (defvar-local agent-monitor-dashboard--reply-history nil
   "Reply history of the reply buffer's session, or nil if it has none.")
@@ -1228,9 +1250,15 @@ The transcript is read again, and the newest reply is shown."
         (agent-monitor-dashboard--render-reply))
     (message "This is the newest reply")))
 
+(defun agent-monitor-reply-quit ()
+  "Kill the reply buffer and go back to what its window showed before."
+  (interactive)
+  (quit-window t))
+
 (defun agent-monitor-reply-send-prompt ()
   "Open a buffer to write a prompt for the agent whose reply is shown.
-Once the prompt is sent, the reply buffer goes back to the dashboard."
+Once the prompt is sent, the reply buffer is killed, going back to the
+dashboard."
   (interactive)
   (agent-monitor-dashboard--open-prompt
    (agent-monitor-dashboard--latest-session agent-monitor-dashboard--reply-session)
@@ -1242,7 +1270,7 @@ Once the prompt is sent, the reply buffer goes back to the dashboard."
     (define-key map (kbd "g") #'agent-monitor-reply-refresh)
     (define-key map (kbd "P") #'agent-monitor-reply-older)
     (define-key map (kbd "N") #'agent-monitor-reply-newer)
-    (define-key map (kbd "q") #'quit-window)
+    (define-key map (kbd "q") #'agent-monitor-reply-quit)
     map)
   "Keymap for `agent-monitor-reply-keys-mode'.")
 

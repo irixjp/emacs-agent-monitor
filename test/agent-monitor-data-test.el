@@ -250,6 +250,61 @@ EXTRA is a plist: :stop for the stop reason, :sidechain, :tool, :meta."
         (should-not (agent-monitor-data-history-turn h 2))
         (should (= (agent-monitor-history-offset h) 0))))))
 
+(defun agent-monitor-data-test--claude-tool-line (name)
+  "Return a fictional Claude transcript line calling the tool NAME."
+  (json-serialize
+   `((type . "assistant")
+     (message . ((role . "assistant")
+                 (stop_reason . "tool_use")
+                 (content . ,(vector `((type . "tool_use") (id . "t1") (name . ,name)
+                                       (input . ((questions . [((question . "q1"))
+                                                               ((question . "q2"))])))))))))))
+
+(defun agent-monitor-data-test--claude-answer-line (answers)
+  "Return a fictional Claude line answering AskUserQuestion with ANSWERS.
+ANSWERS is an alist of (QUESTION-SYMBOL . ANSWER)."
+  (json-serialize
+   `((type . "user")
+     (toolUseResult . ((questions . [((question . "q"))])
+                       (answers . ,answers)))
+     (message . ((role . "user")
+                 (content . ,(vector `((type . "tool_result") (tool_use_id . "t1")
+                                       (content . "answered")))))))))
+
+(defconst agent-monitor-data-test--claude-ask-transcript
+  (list (agent-monitor-data-test--claude-line "user" "直して")
+        (agent-monitor-data-test--claude-line "assistant" "調べます" :stop "tool_use")
+        (agent-monitor-data-test--claude-tool-line "Bash")
+        (agent-monitor-data-test--claude-line "user" "tool output" :tool t)
+        (agent-monitor-data-test--claude-line "assistant" "候補は A と B です。" :stop "tool_use")
+        (agent-monitor-data-test--claude-tool-line "AskUserQuestion")
+        (agent-monitor-data-test--claude-answer-line
+         '((どちらにしますか？ . "A") (テストも足しますか？ . "足す")))
+        (agent-monitor-data-test--claude-line "assistant" "確かめます" :stop "tool_use")
+        (agent-monitor-data-test--claude-tool-line "Bash")
+        (agent-monitor-data-test--claude-line "user" "tool output" :tool t)
+        ;; A question with no text right before it shows its questions.
+        (agent-monitor-data-test--claude-tool-line "AskUserQuestion")
+        (agent-monitor-data-test--claude-answer-line '((続けますか？ . "続ける")))
+        (agent-monitor-data-test--claude-line "assistant" "A にしました" :stop "end_turn"))
+  "A fictional transcript of a turn with questions to the user.")
+
+(ert-deftest agent-monitor-data-test-history-questions ()
+  ;; The text before a question is a reply; the answers, a prompt.
+  (dolist (chunk '(64 1000000))
+    (agent-monitor-data-test--with-file file agent-monitor-data-test--claude-ask-transcript
+      (let* ((agent-monitor-data-history-chunk chunk)
+             (h (agent-monitor-data-make-history
+                 file #'agent-monitor-claude--history-event)))
+        (should (equal (agent-monitor-data-history-turn h 0)
+                       '("続けますか？ → 続ける" . "A にしました")))
+        (should (equal (agent-monitor-data-history-turn h 1)
+                       '("どちらにしますか？ → A\nテストも足しますか？ → 足す"
+                         . "q1\nq2")))
+        (should (equal (agent-monitor-data-history-turn h 2)
+                       '("直して" . "候補は A と B です。")))
+        (should-not (agent-monitor-data-history-turn h 3))))))
+
 (ert-deftest agent-monitor-data-test-history-reads-only-what-it-needs ()
   (agent-monitor-data-test--with-file file
       (append (cl-loop for i below 50

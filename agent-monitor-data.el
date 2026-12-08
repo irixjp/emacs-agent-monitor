@@ -372,7 +372,8 @@ A turn whose tools printed more than this is shown without its prompt.")
                (:constructor agent-monitor-data--new-history))
   ;; File read backward from its end.
   file
-  ;; Function from a line of FILE to (reply . TEXT), (prompt . TEXT), or nil.
+  ;; Function from a line of FILE to an event, or nil; see
+  ;; `agent-monitor-data-make-history'.
   classify
   ;; Byte where the part read so far begins; 0 once all is read.
   offset
@@ -381,6 +382,12 @@ A turn whose tools printed more than this is shown without its prompt.")
 
 (defun agent-monitor-data-make-history (file classify)
   "Return a history of FILE, whose lines CLASSIFY turns into events.
+An event is (prompt . TEXT), (reply . TEXT), or, for an agent that asks
+the user questions mid-turn, (text . TEXT) for what it wrote, (ask
+. TEXT) for its questions, and (tool) for any other tool call or result.
+A question ends a turn whose reply is the text written right before it,
+with no tool call between, or the questions when there is none; the
+answer comes as the next prompt.
 Nothing is read until a turn is asked for."
   (agent-monitor-data--new-history
    :file file :classify classify
@@ -427,12 +434,22 @@ Return non-nil if there was more to read."
 (defun agent-monitor-data--history-turns (history)
   "Return the turns read from HISTORY, newest first, as (PROMPT . REPLY).
 A reply's prompt is the last prompt before it; nil when that lies
-before what is read."
-  (let (prompt turns)
+before what is read.  See `agent-monitor-data-make-history' for how a
+question makes a turn."
+  (let (prompt texts turns)
     (dolist (event (agent-monitor-history-events history))
-      (if (eq (car event) 'prompt)
-          (setq prompt (cdr event))
-        (push (cons prompt (cdr event)) turns)))
+      (cl-case (car event)
+        (prompt (setq prompt (cdr event) texts nil))
+        (reply (push (cons prompt (cdr event)) turns)
+               (setq texts nil))
+        (text (push (cdr event) texts))
+        (ask (let ((reply (if texts
+                              (mapconcat #'identity (nreverse texts) "\n\n")
+                            (cdr event))))
+               (unless (string-empty-p reply)
+                 (push (cons prompt reply) turns))
+               (setq texts nil)))
+        (t (setq texts nil))))
     turns))
 
 (defun agent-monitor-data-history-turn (history index)

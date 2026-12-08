@@ -101,16 +101,21 @@ prompt. When [markdown-mode](https://github.com/jrblevin/markdown-mode)
 can be loaded, the buffer is in `gfm-view-mode`, so headings, emphasis,
 and code blocks show with their markup hidden; otherwise the reply shows
 as written, markup included. If the agent is not `DONE`,
-the reply is from the previous turn, and the buffer says so. For Claude it
-is the last message of the turn; text written before tool calls in the
-same turn is not included. agy has no reply on record.
+the reply is from the previous turn, and the buffer says so (unless it
+is a question of the current turn; see below). For Claude it
+is the last message of the turn; other text written before tool calls in
+the same turn is not included. agy has no reply on record.
 
 In that buffer, listed at its top, `s` writes a prompt to the same agent,
-as in the dashboard, and the reply buffer goes back to the dashboard
-once it is sent; `P` shows the reply before, and `N` the one after, each
-under the prompt it answered (the header says how many turns back); `g`
+as in the dashboard, and the reply buffer is killed, going back to the
+dashboard, once it is sent; `P` shows the reply before, and `N` the one after, each
+under the prompt it answered (the header says how many turns back).
+For Claude, a question asked with AskUserQuestion counts as a reply
+too: the text written right before it (or, without one, the questions)
+shows as a reply, and the answers as the next prompt, one
+`question → answer` per line; `g`
 reads the transcript again and shows the newest reply (the buffer does
-not update by itself); `q` goes back. These keys take precedence over
+not update by itself); `q` kills the buffer and goes back. These keys take precedence over
 those of `gfm-view-mode`.
 
 Past replies come from Claude's transcript and Codex's rollout file,
@@ -127,11 +132,14 @@ enter `view-mode` even with `view-read-only` set, so what you set up for
 Markdown files stays out of it and the buffer stays read-only. Add what
 the reply buffer should have to `agent-monitor-reply-hook` instead.
 
-A table wider than the window is redrawn to fit it: each cell wraps
+Tables are lined up: an agent often writes a table without padding its
+cells, so each cell is padded, markup included, to its column's width.
+A table wider than the window, less 5 columns kept free on the right,
+is redrawn to fit that width instead: each cell wraps
 within its column, a rule separates the rows, and the cells lose their
 bold, code, and link markup (a wrap inside it would break it). The
-table is redrawn when the window's width changes. Tables that fit, and
-tables in code blocks, are left as written. Columns are padded by
+table is redrawn when the window's width changes. Tables in code
+blocks are left as written. Columns are padded by
 character width, so they line up only in a font where wide characters
 take exactly two columns; to align them by pixels, use
 [valign](https://github.com/casouri/valign):

@@ -226,31 +226,75 @@ is the tokens the newest main (not subagent) assistant message used."
 
 ;;; --- Reply history ---
 
+(defun agent-monitor-claude--answers-text (result)
+  "Return the answers in RESULT, an AskUserQuestion tool result, as text.
+Each question is a line, its answer after an arrow; nil if none."
+  (let ((answers (and (listp result) (alist-get 'answers result))))
+    (and (consp answers)
+         (mapconcat (lambda (qa)
+                      (format "%s → %s"
+                              (if (symbolp (car qa)) (symbol-name (car qa)) (car qa))
+                              (cdr qa)))
+                    answers "\n"))))
+
+(defun agent-monitor-claude--questions-text (entry)
+  "Return the questions of ENTRY, an AskUserQuestion call, one per line."
+  (let (questions)
+    (seq-doseq (block (alist-get 'content (alist-get 'message entry)))
+      (when (equal (alist-get 'name block) "AskUserQuestion")
+        (seq-doseq (q (alist-get 'questions (alist-get 'input block)))
+          (let ((text (alist-get 'question q)))
+            (when (stringp text)
+              (push text questions))))))
+    (mapconcat #'identity (nreverse questions) "\n")))
+
 (defun agent-monitor-claude--history-event (line)
-  "Return (reply . TEXT) or (prompt . TEXT) for transcript LINE, or nil.
-A reply is an assistant message that ended its turn, as in the last
-reply on the card; a prompt is a user message that is not a tool result
-or a meta message.  Subagent (sidechain) messages are skipped.  Lines
-are parsed only when a quick look says they may be one of these."
+  "Return the event of transcript LINE for the reply history, or nil.
+The events are those of `agent-monitor-data-make-history':
+- (reply . TEXT): an assistant message that ended its turn, as in the
+  last reply on the card;
+- (prompt . TEXT): a user message that is not a tool result or a meta
+  message, or the user's answers to AskUserQuestion;
+- (text . TEXT): other assistant text, kept if a question follows;
+- (ask . TEXT): an AskUserQuestion call, TEXT being its questions;
+- (tool): another tool call or result.
+Subagent (sidechain) messages are skipped.  Lines are parsed only when
+a quick look says they may hold text."
   (let ((kind (cond
                ((string-match-p "\"isSidechain\":true" line) nil)
-               ((and (string-match-p "\"type\":\"assistant\"" line)
-                     (string-match-p "\"stop_reason\":\"end_turn\"" line))
-                'reply)
-               ((and (string-match-p "\"type\":\"user\"" line)
-                     (not (string-match-p
-                           "\"toolUseResult\"\\|\"tool_result\"\\|\"isMeta\":true"
-                           line)))
-                'prompt))))
-    (when kind
-      (let* ((entry (condition-case nil
-                        (json-parse-string line :object-type 'alist :null-object nil)
-                      (error nil)))
-             (text (and (equal (alist-get 'type entry)
-                               (if (eq kind 'reply) "assistant" "user"))
-                        (string-trim (agent-monitor-claude--extract-text
-                                      (alist-get 'content (alist-get 'message entry)))))))
-        (and text (not (string-empty-p text)) (cons kind text))))))
+               ((string-match-p "\"type\":\"assistant\"" line)
+                (cond
+                 ((string-match-p "\"stop_reason\":\"end_turn\"" line) 'reply)
+                 ((string-match-p "\"name\":\"AskUserQuestion\"" line) 'ask)
+                 ((string-match-p "\"type\":\"tool_use\"" line) 'tool)
+                 ((string-match-p "\"type\":\"text\"" line) 'text)))
+               ((string-match-p "\"type\":\"user\"" line)
+                (cond
+                 ((string-match-p "\"answers\":{" line) 'answer)
+                 ((string-match-p "\"toolUseResult\"\\|\"tool_result\"" line) 'tool)
+                 ((not (string-match-p "\"isMeta\":true" line)) 'prompt))))))
+    (if (eq kind 'tool)
+        (list 'tool)
+      (when kind
+        (let* ((entry (condition-case nil
+                          (json-parse-string line :object-type 'alist :null-object nil)
+                        (error nil)))
+               (type (alist-get 'type entry))
+               (text (cond
+                      ((not (equal type (if (memq kind '(prompt answer)) "user" "assistant")))
+                       nil)
+                      ((eq kind 'answer)
+                       (agent-monitor-claude--answers-text
+                        (alist-get 'toolUseResult entry)))
+                      ((eq kind 'ask)
+                       (agent-monitor-claude--questions-text entry))
+                      (t (string-trim (agent-monitor-claude--extract-text
+                                       (alist-get 'content (alist-get 'message entry))))))))
+          (cond
+           ((eq kind 'ask) (cons 'ask (or text "")))
+           ((and text (not (string-empty-p text)))
+            (cons (if (eq kind 'answer) 'prompt kind) text))
+           ((eq kind 'answer) (list 'tool))))))))
 
 (defun agent-monitor-claude-history (session)
   "Return the reply history of SESSION's transcript, or nil."
