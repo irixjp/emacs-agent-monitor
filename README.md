@@ -64,18 +64,34 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `i`   | Show / hide quiet idle sessions           |
 | `v`   | Switch between compact and full cards     |
 | `R`   | Resume a past session (`agent-monitor-resume`) |
-| `s`   | Send a one-line prompt to the agent (IDLE / DONE only) |
+| `s`   | Write a prompt to the agent, sent with `C-c C-c` (IDLE / DONE only) |
 | `r`   | Show the agent's last reply in full       |
 
 ### Sending a prompt
 
-`s` reads a one-line prompt in the minibuffer and types it, followed by
-Enter, into the vterm of the session at point. It sends only while the
-agent's latest OSC 7501 report is `IDLE` or `DONE`, and checks again after
-you finish typing; in any other state (`BUSY`, `ASKING`, `ERROR`,
-`RUNNING`) nothing is sent, so the text cannot land in a pending
-question. Newlines become spaces. Text you left half typed in the agent's
-own input box is not cleared and ends up in front of the prompt.
+`s` opens a buffer below the dashboard to write a prompt for the session
+at point. Its header line shows the agent, its directory, and its
+current state. `C-c C-c` sends the text, newlines included, as a paste
+followed by Enter, then closes the buffer; `C-c C-k` closes it and drops
+the text. Each session has its own buffer, so a draft stays if you
+leave the buffer without sending (for example with `C-x 0`) and reopen it
+with `s`.
+
+You can write while the agent works, but the text is sent only while the
+agent's latest OSC 7501 report is `IDLE` or `DONE`; in any other state
+(`BUSY`, `ASKING`, `ERROR`, `RUNNING`) `C-c C-c` sends nothing and keeps
+the text, so it cannot land in a pending question. Text you left half
+typed in the agent's own input box is not cleared and ends up in front of
+the prompt.
+
+The buffer is in `agent-monitor-prompt-mode`, derived from `text-mode`.
+Add keys through its hook, for example to paste dictated text with
+`M-v`:
+
+```emacs-lisp
+(add-hook 'agent-monitor-prompt-mode-hook
+          (lambda () (local-set-key (kbd "M-v") #'yank)))
+```
 
 ### Reading a reply in full
 
@@ -89,8 +105,9 @@ the reply is from the previous turn, and the buffer says so. For Claude it
 is the last message of the turn; text written before tool calls in the
 same turn is not included. agy has no reply on record.
 
-In that buffer, listed at its top, `s` sends a prompt to the same agent,
-as in the dashboard, and goes back to the dashboard once sent; `g`
+In that buffer, listed at its top, `s` writes a prompt to the same agent,
+as in the dashboard, and the reply buffer goes back to the dashboard
+once it is sent; `g`
 redraws it from the dashboard's latest data (it does not update by
 itself); `q` goes back. These keys take precedence over those of
 `gfm-view-mode`.

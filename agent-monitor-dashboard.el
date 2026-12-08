@@ -682,9 +682,6 @@ behave like `switch-to-buffer-other-window'."
                                t)))
       (message "No vterm buffer linked to this session"))))
 
-(defvar agent-monitor-dashboard--prompt-history nil
-  "Minibuffer history of prompts sent with `agent-monitor-send-prompt'.")
-
 (defconst agent-monitor-dashboard--prompt-ready-statuses '("idle" "done")
   "Statuses in which an agent takes a prompt from the dashboard.
 In other states typed text could land in a pending question.")
@@ -700,39 +697,92 @@ In other states typed text could land in a pending question.")
             (format "Not sent: the agent is %s (only IDLE or DONE takes a prompt)"
                     (upcase status))))))))
 
-(defun agent-monitor-dashboard--send-prompt-to (session)
-  "Read a one-line prompt and send it to SESSION's agent.
-Only an agent that last reported IDLE or DONE over OSC 7501 takes it;
-the state is checked again after the prompt is read.  Newlines in the
-prompt become spaces, since a newline would submit it part way.
-Return non-nil when the prompt was sent."
-  (let ((refusal (agent-monitor-dashboard--prompt-refusal session)))
-    (if refusal
-        (progn (message "%s" refusal) nil)
-      (let* ((buf (agent-monitor-session-vterm-buffer session))
-             (prompt (read-string
-                      (format "Prompt to %s in %s: "
-                              (agent-monitor-session-type session)
-                              (abbreviate-file-name
-                               (or (agent-monitor-session-cwd session) "?")))
-                      nil 'agent-monitor-dashboard--prompt-history))
-             (text (string-trim (replace-regexp-in-string "[\r\n]+" " " prompt))))
-        (setq refusal (agent-monitor-dashboard--prompt-refusal session))
-        (cond
-         ((string-empty-p text) (message "Nothing sent") nil)
-         (refusal (message "%s" refusal) nil)
-         (t (with-current-buffer buf
-              (vterm-send-string text)
-              (vterm-send-return))
-            (message "Sent to %s" (buffer-name buf))
-            t))))))
+(defvar-local agent-monitor-dashboard--prompt-session nil
+  "Session the current prompt buffer sends to.")
+
+(defvar-local agent-monitor-dashboard--prompt-return nil
+  "(WINDOW . BUFFER) to quit once the prompt is sent, or nil.
+Set when the prompt buffer is opened from the reply buffer, which goes
+back to the dashboard after sending.")
+
+(defun agent-monitor-dashboard--prompt-header ()
+  "Return the header line of the current prompt buffer."
+  (let ((session agent-monitor-dashboard--prompt-session))
+    (format "To %s %s [%s]  C-c C-c: send  C-c C-k: cancel"
+            (agent-monitor-session-type session)
+            (abbreviate-file-name (or (agent-monitor-session-cwd session) "?"))
+            (agent-monitor-dashboard--status-text
+             (agent-monitor-data-current-status session)))))
+
+(defun agent-monitor-dashboard--open-prompt (session &optional return)
+  "Open the prompt buffer for SESSION below the selected window.
+Each session has its own buffer, so a draft survives closing and
+reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
+  (let ((vt (and session (agent-monitor-session-vterm-buffer session))))
+    (cond
+     ((not session) (message "No session at point"))
+     ((not (buffer-live-p vt)) (message "No vterm buffer linked to this session"))
+     (t
+      (let ((buf (get-buffer-create
+                  (format "*agent-monitor-prompt: %s*" (buffer-name vt)))))
+        (with-current-buffer buf
+          (unless (derived-mode-p 'agent-monitor-prompt-mode)
+            (agent-monitor-prompt-mode))
+          (setq agent-monitor-dashboard--prompt-session session
+                agent-monitor-dashboard--prompt-return return
+                header-line-format '(:eval (agent-monitor-dashboard--prompt-header))))
+        (pop-to-buffer buf '((display-buffer-below-selected)
+                             (window-height . 10))))))))
 
 (defun agent-monitor-send-prompt ()
-  "Send a one-line prompt to the agent of the session at point.
-See `agent-monitor-dashboard--send-prompt-to' for when it is sent."
+  "Open a buffer to write a prompt for the agent of the session at point.
+\\<agent-monitor-prompt-mode-map>\\[agent-monitor-prompt-send] there sends it."
   (interactive)
-  (agent-monitor-dashboard--send-prompt-to
+  (agent-monitor-dashboard--open-prompt
    (agent-monitor-dashboard--session-at-point)))
+
+(defun agent-monitor-prompt-send ()
+  "Send the prompt buffer's text to its agent, then close the buffer.
+Only an agent that last reported IDLE or DONE over OSC 7501 takes it;
+otherwise nothing is sent and the text stays.  The text is pasted
+\(bracketed paste), so its newlines stay in the prompt, then Enter is
+sent."
+  (interactive)
+  (let* ((session (agent-monitor-dashboard--latest-session
+                   agent-monitor-dashboard--prompt-session))
+         (text (string-trim (buffer-string)))
+         (refusal (agent-monitor-dashboard--prompt-refusal session)))
+    (cond
+     ((string-empty-p text) (message "Nothing to send"))
+     (refusal (message "%s" refusal))
+     (t
+      (let ((vt (agent-monitor-session-vterm-buffer session))
+            (return agent-monitor-dashboard--prompt-return))
+        (with-current-buffer vt
+          (vterm-send-string text t)
+          (vterm-send-return))
+        (quit-window t)
+        (when (and return
+                   (window-live-p (car return))
+                   (eq (window-buffer (car return)) (cdr return)))
+          (quit-window nil (car return)))
+        (message "Sent to %s" (buffer-name vt)))))))
+
+(defun agent-monitor-prompt-cancel ()
+  "Close the prompt buffer without sending, dropping its text."
+  (interactive)
+  (quit-window t))
+
+(defvar agent-monitor-prompt-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c C-c") #'agent-monitor-prompt-send)
+    (define-key map (kbd "C-c C-k") #'agent-monitor-prompt-cancel)
+    map)
+  "Keymap for `agent-monitor-prompt-mode'.")
+
+(define-derived-mode agent-monitor-prompt-mode text-mode "AgentMon-Prompt"
+  "Major mode for writing a prompt to an agent.
+\\{agent-monitor-prompt-mode-map}")
 
 ;;; --- Fitting Markdown tables to the window ---
 
@@ -1099,12 +1149,12 @@ with its markup hidden; otherwise `agent-monitor-reply-mode'."
   (agent-monitor-dashboard--render-reply))
 
 (defun agent-monitor-reply-send-prompt ()
-  "Send a prompt to the agent whose reply is shown; on success, go back."
+  "Open a buffer to write a prompt for the agent whose reply is shown.
+Once the prompt is sent, the reply buffer goes back to the dashboard."
   (interactive)
-  (when (agent-monitor-dashboard--send-prompt-to
-         (agent-monitor-dashboard--latest-session
-          agent-monitor-dashboard--reply-session))
-    (quit-window)))
+  (agent-monitor-dashboard--open-prompt
+   (agent-monitor-dashboard--latest-session agent-monitor-dashboard--reply-session)
+   (cons (selected-window) (current-buffer))))
 
 (defvar agent-monitor-reply-keys-mode-map
   (let ((map (make-sparse-keymap)))
