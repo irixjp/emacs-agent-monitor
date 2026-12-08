@@ -295,5 +295,77 @@ Window change functions do not run in batch mode."
      (should (eq (window-buffer (selected-window)) vt))
      (should (eq (window-buffer w1) dash)))))
 
+;;; --- Sending a prompt ---
+
+(defun agent-monitor-dashboard-test--send (buf state input &optional state-after-read)
+  "Run `agent-monitor-send-prompt' on a Claude session in BUF.
+The agent reports STATE, the user types INPUT, and when STATE-AFTER-READ
+is non-nil the agent reports it while the prompt is read.  Return the
+list of (BUFFER . TEXT) sent, TEXT being :return for the Enter key."
+  (let ((session (make-agent-monitor-session :type "claude" :cwd "/tmp"
+                                             :vterm-buffer buf))
+        (sent nil))
+    (with-current-buffer buf
+      (setq agent-monitor-osc--root
+            (and state (list :state state :app "claude-code" :since 1.0))))
+    (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+               (lambda () session))
+              ((symbol-function 'read-string)
+               (lambda (&rest _)
+                 (when state-after-read
+                   (with-current-buffer buf
+                     (setq agent-monitor-osc--root
+                           (list :state state-after-read :app "claude-code"
+                                 :since 2.0))))
+                 input))
+              ((symbol-function 'vterm-send-string)
+               (lambda (s &rest _) (push (cons (current-buffer) s) sent)))
+              ((symbol-function 'vterm-send-return)
+               (lambda () (push (cons (current-buffer) :return) sent))))
+      (agent-monitor-send-prompt))
+    (nreverse sent)))
+
+(ert-deftest agent-monitor-dashboard-test-send-prompt-when-ready ()
+  (let ((buf (generate-new-buffer "vt-send")))
+    (unwind-protect
+        (dolist (state '("idle" "done"))
+          (should (equal (agent-monitor-dashboard-test--send buf state "fix it")
+                         (list (cons buf "fix it") (cons buf :return)))))
+      (kill-buffer buf))))
+
+(ert-deftest agent-monitor-dashboard-test-send-prompt-refused ()
+  (let ((buf (generate-new-buffer "vt-send")))
+    (unwind-protect
+        (progn
+          ;; Busy, asking, erroring, or not yet reporting: nothing is sent.
+          (dolist (state '("working" "blocked" "error" nil))
+            (should-not (agent-monitor-dashboard-test--send buf state "x")))
+          ;; The agent started asking while the prompt was typed.
+          (should-not (agent-monitor-dashboard-test--send buf "idle" "x" "blocked"))
+          ;; A report from another agent in the buffer does not count.
+          (with-current-buffer buf
+            (setq agent-monitor-osc--root
+                  (list :state "idle" :app "codex" :since 1.0)))
+          (let ((session (make-agent-monitor-session :type "claude"
+                                                     :vterm-buffer buf)))
+            (should (agent-monitor-dashboard--prompt-refusal session))))
+      (kill-buffer buf))))
+
+(ert-deftest agent-monitor-dashboard-test-send-prompt-one-line ()
+  (let ((buf (generate-new-buffer "vt-send")))
+    (unwind-protect
+        (progn
+          (should (equal (agent-monitor-dashboard-test--send buf "idle" " a\nb\r\nc ")
+                         (list (cons buf "a b c") (cons buf :return))))
+          (should-not (agent-monitor-dashboard-test--send buf "idle" " \n ")))
+      (kill-buffer buf))))
+
+(ert-deftest agent-monitor-dashboard-test-send-prompt-dead-buffer ()
+  (let ((buf (generate-new-buffer "vt-send")))
+    (kill-buffer buf)
+    (should (equal (agent-monitor-dashboard--prompt-refusal
+                    (make-agent-monitor-session :type "claude" :vterm-buffer buf))
+                   "No vterm buffer linked to this session"))))
+
 (provide 'agent-monitor-dashboard-test)
 ;;; agent-monitor-dashboard-test.el ends here

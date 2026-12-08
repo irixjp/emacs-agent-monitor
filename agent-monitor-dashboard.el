@@ -10,6 +10,8 @@
 
 (defvar agent-monitor-refresh-interval)
 (declare-function agent-monitor-resume "agent-monitor-resume")
+(declare-function vterm-send-string "vterm")
+(declare-function vterm-send-return "vterm")
 
 (defface agent-monitor-status-busy
   '((t :foreground "orange" :weight bold))
@@ -115,7 +117,8 @@ nil keeps every session visible.  `i' toggles showing them."
 (defconst agent-monitor-dashboard--keybinding-hint
   '((("RET" . "Open") ("o" . "Other Win") ("d" . "Dired") ("D" . "Detail"))
     (("g" . "Refresh") ("n/p" . "Next/Prev") ("q" . "Quit"))
-    (("i" . "Quiet idle") ("v" . "Compact/Full") ("R" . "Resume")))
+    (("i" . "Quiet idle") ("v" . "Compact/Full") ("R" . "Resume"))
+    (("s" . "Send")))
   "Rows of (KEY . DESCRIPTION) shown as a hint below the header line.
 Each inner list is rendered on its own line, since agent-monitor is meant
 to be used in narrow windows.")
@@ -683,6 +686,58 @@ behave like `switch-to-buffer-other-window'."
                                t)))
       (message "No vterm buffer linked to this session"))))
 
+(defvar agent-monitor-dashboard--prompt-history nil
+  "Minibuffer history of prompts sent with `agent-monitor-send-prompt'.")
+
+(defconst agent-monitor-dashboard--prompt-ready-statuses '("idle" "done")
+  "Statuses in which an agent takes a prompt from the dashboard.
+In other states typed text could land in a pending question.")
+
+(defun agent-monitor-dashboard--prompt-refusal (session)
+  "Return why SESSION cannot take a prompt now, or nil if it can."
+  (let ((buf (and session (agent-monitor-session-vterm-buffer session))))
+    (cond
+     ((not session) "No session at point")
+     ((not (buffer-live-p buf)) "No vterm buffer linked to this session")
+     (t (let ((status (agent-monitor-data-current-status session)))
+          (unless (member status agent-monitor-dashboard--prompt-ready-statuses)
+            (format "Not sent: the agent is %s (only IDLE or DONE takes a prompt)"
+                    (upcase status))))))))
+
+(defun agent-monitor-dashboard--send-prompt-to (session)
+  "Read a one-line prompt and send it to SESSION's agent.
+Only an agent that last reported IDLE or DONE over OSC 7501 takes it;
+the state is checked again after the prompt is read.  Newlines in the
+prompt become spaces, since a newline would submit it part way.
+Return non-nil when the prompt was sent."
+  (let ((refusal (agent-monitor-dashboard--prompt-refusal session)))
+    (if refusal
+        (progn (message "%s" refusal) nil)
+      (let* ((buf (agent-monitor-session-vterm-buffer session))
+             (prompt (read-string
+                      (format "Prompt to %s in %s: "
+                              (agent-monitor-session-type session)
+                              (abbreviate-file-name
+                               (or (agent-monitor-session-cwd session) "?")))
+                      nil 'agent-monitor-dashboard--prompt-history))
+             (text (string-trim (replace-regexp-in-string "[\r\n]+" " " prompt))))
+        (setq refusal (agent-monitor-dashboard--prompt-refusal session))
+        (cond
+         ((string-empty-p text) (message "Nothing sent") nil)
+         (refusal (message "%s" refusal) nil)
+         (t (with-current-buffer buf
+              (vterm-send-string text)
+              (vterm-send-return))
+            (message "Sent to %s" (buffer-name buf))
+            t))))))
+
+(defun agent-monitor-send-prompt ()
+  "Send a one-line prompt to the agent of the session at point.
+See `agent-monitor-dashboard--send-prompt-to' for when it is sent."
+  (interactive)
+  (agent-monitor-dashboard--send-prompt-to
+   (agent-monitor-dashboard--session-at-point)))
+
 (defun agent-monitor-open-dired ()
   "Open dired in the working directory of the session at point."
   (interactive)
@@ -758,6 +813,7 @@ behave like `switch-to-buffer-other-window'."
     (define-key map (kbd "i") #'agent-monitor-dashboard-toggle-quiet-idle)
     (define-key map (kbd "v") #'agent-monitor-dashboard-toggle-compact)
     (define-key map (kbd "R") #'agent-monitor-resume)
+    (define-key map (kbd "s") #'agent-monitor-send-prompt)
     (define-key map (kbd "q") #'quit-window)
     map)
   "Keymap for `agent-monitor-dashboard-mode'.")

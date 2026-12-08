@@ -307,6 +307,21 @@ Codex reports no message over OSC, so its hook record is used."
     ("error" "error")
     (_ "running")))
 
+(defun agent-monitor-data--osc-root (session)
+  "Return the OSC 7501 root record of SESSION's buffer, or nil.
+The record counts only when the reporting app matches the session type."
+  (let* ((buf (agent-monitor-session-vterm-buffer session))
+         (app (cdr (assoc (agent-monitor-session-type session) agent-monitor-data--osc-apps)))
+         (root (and app (agent-monitor-osc-state buf))))
+    (and root (equal (plist-get root :app) app) root)))
+
+(defun agent-monitor-data-current-status (session)
+  "Return SESSION's status from the latest OSC 7501 report, without storing it.
+Unlike the `status' slot, this reflects reports that arrived after the
+dashboard last drew SESSION.  \"running\" when there is no report."
+  (agent-monitor-data-osc-status
+   (plist-get (agent-monitor-data--osc-root session) :state)))
+
 (defun agent-monitor-data-apply-osc (session)
   "Set SESSION's status from the OSC 7501 report of its vterm buffer.
 Applied only when the reporting app matches the session type, so a
@@ -314,9 +329,8 @@ buffer that switched agents, or a crashed agent that never cleared its
 record, cannot leak a stale state.  Without a report the status is
 \"running\".  Safe to call repeatedly."
   (let* ((buf (agent-monitor-session-vterm-buffer session))
-         (app (cdr (assoc (agent-monitor-session-type session) agent-monitor-data--osc-apps)))
-         (root (and app (agent-monitor-osc-state buf))))
-    (if (and root (equal (plist-get root :app) app))
+         (root (agent-monitor-data--osc-root session)))
+    (if root
         (let ((status (agent-monitor-data-osc-status (plist-get root :state))))
           (setf (agent-monitor-session-status session) status
                 (agent-monitor-session-blocked-kind session) (plist-get root :kind)

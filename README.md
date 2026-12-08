@@ -64,6 +64,17 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `i`   | Show / hide quiet idle sessions           |
 | `v`   | Switch between compact and full cards     |
 | `R`   | Resume a past session (`agent-monitor-resume`) |
+| `s`   | Send a one-line prompt to the agent (IDLE / DONE only) |
+
+### Sending a prompt
+
+`s` reads a one-line prompt in the minibuffer and types it, followed by
+Enter, into the vterm of the session at point. It sends only while the
+agent's latest OSC 7501 report is `IDLE` or `DONE`, and checks again after
+you finish typing; in any other state (`BUSY`, `ASKING`, `ERROR`,
+`RUNNING`) nothing is sent, so the text cannot land in a pending
+question. Newlines become spaces. Text you left half typed in the agent's
+own input box is not cleared and ends up in front of the prompt.
 
 ### Resuming past sessions
 
