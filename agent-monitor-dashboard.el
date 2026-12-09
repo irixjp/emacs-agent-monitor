@@ -241,9 +241,15 @@ Sessions with the same status keep their relative order."
                           (< (car a) (car b))
                         (< pa pb))))))))
 
+(defvar agent-monitor-dashboard--reply-session)
+
 (defun agent-monitor-dashboard--session-at-point ()
-  "Return the session at point, or nil."
-  (get-text-property (point) 'agent-monitor-session))
+  "Return the session at point, or nil.
+In the reply buffer, that is the session whose reply is shown."
+  (or (get-text-property (point) 'agent-monitor-session)
+      (and (bound-and-true-p agent-monitor-dashboard--reply-session)
+           (agent-monitor-dashboard--latest-session
+            agent-monitor-dashboard--reply-session))))
 
 (defun agent-monitor-dashboard--wrap-text (text width)
   "Wrap TEXT to WIDTH columns, return as a single string with newlines."
@@ -1057,7 +1063,8 @@ its session up again by vterm buffer and agent type."
       session))
 
 (defconst agent-monitor-dashboard--reply-keybinding-hint
-  '((("s" . "Send") ("P/N" . "Older/Newer") ("g" . "Refresh") ("q" . "Back")))
+  '((("s" . "Send") ("P/N" . "Older/Newer") ("o" . "Other Win") ("d" . "Dired")
+     ("g" . "Refresh") ("q" . "Back")))
   "Rows of (KEY . DESCRIPTION) shown at the top of the reply buffer.")
 
 (defun agent-monitor-dashboard--keep-faces (start end)
@@ -1076,8 +1083,9 @@ Font lock, as in `gfm-view-mode', clears `face' but keeps `font-lock-face'."
 TURN, a (PROMPT . REPLY) from the session's history, is the INDEXth
 newest; the newest may be the turn under way, whatever the session's
 state.  The header shows when the reply was written, or the prompt
-when there is no reply yet.  Without TURN, the session's last prompt
-and reply are shown.
+when there is no reply yet.  On the newest page, while the agent works
+or asks, what it reports doing or waiting for (`Now:') comes before the
+reply.  Without TURN, the session's last prompt and reply are shown.
 The reply is inserted as written, tables lined up and fitted to the
 window."
   (let* ((status (agent-monitor-session-status session))
@@ -1111,6 +1119,13 @@ window."
             "\n")
     (when (and prompt (not (string-empty-p prompt)))
       (insert (propertize "Prompt: " 'face 'agent-monitor-label) prompt "\n"))
+    ;; Claude Code writes a message to the transcript only once its tool
+    ;; call ends, so the question being asked, or the text before the
+    ;; tool running, is not there yet; what the agent reports is.
+    (let ((activity (agent-monitor-session-activity session)))
+      (when (and (= index 0) (member status '("busy" "waiting"))
+                 activity (not (string-empty-p activity)))
+        (insert (propertize "Now: " 'face 'agent-monitor-label) activity "\n")))
     ;; Without a history, the reply is the card's, from the last
     ;; finished turn.
     (when (and reply (not (string-empty-p reply)) (null turn)
@@ -1280,6 +1295,8 @@ dashboard."
     (define-key map (kbd "g") #'agent-monitor-reply-refresh)
     (define-key map (kbd "P") #'agent-monitor-reply-older)
     (define-key map (kbd "N") #'agent-monitor-reply-newer)
+    (define-key map (kbd "o") #'agent-monitor-goto-buffer-other-window)
+    (define-key map (kbd "d") #'agent-monitor-open-dired)
     (define-key map (kbd "q") #'agent-monitor-reply-quit)
     map)
   "Keymap for `agent-monitor-reply-keys-mode'.")

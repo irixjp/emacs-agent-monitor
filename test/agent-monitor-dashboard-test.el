@@ -449,7 +449,8 @@ once BODY reads it through (funcall SENT)."
                  (make-agent-monitor-session
                   :type "claude" :cwd "/tmp/w" :status "done"
                   :last-prompt "聞いた" :last-reply reply))))
-      (should (string-prefix-p "s:Send  P/N:Older/Newer  g:Refresh  q:Back\n" text))
+      (should (string-prefix-p
+               "s:Send  P/N:Older/Newer  o:Other Win  d:Dired  g:Refresh  q:Back\n" text))
       (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n\n## 結論" text))
       (should (string-suffix-p (concat reply "\n") text))
       (should-not (string-match-p "previous turn" text)))
@@ -498,7 +499,30 @@ once BODY reads it through (funcall SENT)."
                                    :last-reply reply)
        '("依頼") 0)
       (should (string-match-p "^Prompt: 依頼$" (buffer-string)))
-      (should (string-match-p "Nothing written in this turn yet" (buffer-string))))
+      (should (string-match-p "Nothing written in this turn yet" (buffer-string)))
+      (should-not (string-match-p "Now:" (buffer-string))))
+    ;; While the agent asks or works, what it reports comes before the
+    ;; newest reply, written or not.
+    (dolist (turn '(("依頼") ("依頼" . "候補です")))
+      (with-temp-buffer
+        (agent-monitor-dashboard--insert-reply
+         (make-agent-monitor-session :type "claude" :status "waiting"
+                                     :activity "answer: どちらにしますか？ (A · B)")
+         turn 0)
+        (should (string-match-p
+                 "^Prompt: 依頼\nNow: answer: どちらにしますか？ (A · B)\n\n"
+                 (buffer-string)))))
+    ;; Not for an older page, nor once the agent is done.
+    (with-temp-buffer
+      (agent-monitor-dashboard--insert-reply
+       (make-agent-monitor-session :type "claude" :status "busy" :activity "Writing foo.el")
+       '("依頼" . "候補です") 1)
+      (should-not (string-match-p "Now:" (buffer-string))))
+    (with-temp-buffer
+      (agent-monitor-dashboard--insert-reply
+       (make-agent-monitor-session :type "claude" :status "done" :activity "x")
+       '("依頼" . "候補です") 0)
+      (should-not (string-match-p "Now:" (buffer-string))))
     ;; No reply (agy).
     (should (string-match-p
              "No reply recorded"
@@ -599,6 +623,36 @@ once BODY reads it through (funcall SENT)."
                       (should (= agent-monitor-dashboard--reply-index 0)))
                   (kill-buffer))))))
       (delete-file file))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-o-and-d ()
+  ;; `o' and `d' act on the session whose reply is shown, as in the
+  ;; dashboard.
+  (let* ((dir (make-temp-file "am-reply-dired" t))
+         (vt (generate-new-buffer "vt-reply-o"))
+         (session (make-agent-monitor-session :type "agy" :cwd dir :status "done"
+                                              :vterm-buffer vt))
+         (agent-monitor-dashboard--sessions (list session)))
+    (unwind-protect
+        (save-window-excursion
+          (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+                     (lambda () session)))
+            (agent-monitor-show-reply))
+          (with-current-buffer "*agent-monitor-reply*"
+            (unwind-protect
+                (progn
+                  (should (eq (key-binding (kbd "o"))
+                              #'agent-monitor-goto-buffer-other-window))
+                  (should (eq (key-binding (kbd "d")) #'agent-monitor-open-dired))
+                  (should (eq (agent-monitor-dashboard--session-at-point) session))
+                  (agent-monitor-goto-buffer-other-window)
+                  (should (get-buffer-window vt))
+                  (with-current-buffer "*agent-monitor-reply*"
+                    (agent-monitor-open-dired))
+                  (should (get-buffer-window (car (dired-buffers-for-dir dir)))))
+              (kill-buffer "*agent-monitor-reply*"))))
+      (mapc #'kill-buffer (dired-buffers-for-dir dir))
+      (kill-buffer vt)
+      (delete-directory dir t))))
 
 (ert-deftest agent-monitor-dashboard-test-reply-without-history ()
   ;; agy keeps no history: the card's last reply shows, and `P' says so.

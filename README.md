@@ -105,7 +105,15 @@ newest part of the transcript (or rollout file), whatever the agent's
 state: for a finished turn it is the last message of the turn (other
 text written before tool calls in the same turn is not included); for a
 turn still under way, the newest prompt and the last text the agent
-wrote since, or `(Nothing written in this turn yet.)`. An interrupted
+wrote since, or `(Nothing written in this turn yet.)`. While the agent
+is `BUSY` or `ASKING`, the newest page also shows what it reports doing
+or waiting for (`Now:`, as on the card) before the reply: Claude Code
+writes a message to the transcript only once its tool call ends, so
+while it asks a question, or runs a tool, the text written right before
+is not there yet, and `Now:` shows what the agent reports instead: the
+tool it runs, or what it waits for (for a question, Claude Code 2.1.340
+reports only `input needed`; the question itself is in the vterm
+buffer, which `o` opens). An interrupted
 turn shows the last text written before the interruption, and the output
 of a local command such as `/model` is not a turn. The header shows
 when the reply was written (or, before any, when the prompt was sent),
@@ -116,7 +124,9 @@ from the previous turn, and the buffer says so.
 In that buffer, listed at its top, `s` writes a prompt to the same agent,
 as in the dashboard, and the reply buffer is killed, going back to the
 dashboard, once it is sent; `P` shows the reply before, and `N` the one after, each
-under the prompt it answered (the header says how many turns back).
+under the prompt it answered (the header says how many turns back);
+`o` opens the agent's vterm buffer in another window and `d` opens dired
+in its directory, as in the dashboard.
 For Claude, a question asked with AskUserQuestion counts as a reply
 too: the text written right before it (or, without one, the questions)
 shows as a reply, and the answers as the next prompt, one
@@ -316,7 +326,7 @@ What each agent sends (checked with Claude Code 2.1.330, Codex 0.170.0, and agy 
 | | Claude Code | Codex | agy |
 |---|---|---|---|
 | Needs the probe answered | yes | no | yes (or `AGY_CLI_OSC7501=on`) |
-| `Now:` text | what it is doing (`Writing foo.el`), what it waits for (`approve Bash: …`, `answer: Q? (A · B)`) | none (see below) | what it waits for (`Sign in required`; per its changelog also the pending command or question) |
+| `Now:` text | what it is doing (`Writing foo.el`), what it waits for (`approve Bash: …`, `answer: Q? (A · B)`; 2.1.340 sends only `input needed` for an AskUserQuestion question) | none (see below) | what it waits for (`Sign in required`; per its changelog also the pending command or question) |
 | Subagents | one child record each, shown under the session | none | not checked |
 | Progress (`[BUSY 40% …]`) | while `BUSY` or `ASKING` with a task list: the share of its tasks completed (read from the code of 2.1.337) | none (0.174.0) | not checked |
 | After Esc / a denied permission | `idle` right away | `idle` right away | not checked |
