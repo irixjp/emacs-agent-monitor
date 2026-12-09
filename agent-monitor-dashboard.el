@@ -1074,7 +1074,10 @@ Font lock, as in `gfm-view-mode', clears `face' but keeps `font-lock-face'."
 (defun agent-monitor-dashboard--insert-reply (session &optional turn index)
   "Insert the key hint, the header, and a full reply of SESSION.
 TURN, a (PROMPT . REPLY) from the session's history, is the INDEXth
-newest; without it, the session's last prompt and reply are shown.
+newest; the newest may be the turn under way, whatever the session's
+state.  The header shows when the reply was written, or the prompt
+when there is no reply yet.  Without TURN, the session's last prompt
+and reply are shown.
 The reply is inserted as written, tables lined up and fitted to the
 window."
   (let* ((status (agent-monitor-session-status session))
@@ -1095,6 +1098,12 @@ window."
                         'face 'agent-monitor-label)
             " "
             (abbreviate-file-name (or (agent-monitor-session-cwd session) ""))
+            (let ((time (and turn (or (agent-monitor-data-text-time (cdr turn))
+                                      (agent-monitor-data-text-time (car turn))))))
+              (if time
+                  (propertize (format-time-string "  %Y-%m-%d %H:%M" time)
+                              'face 'agent-monitor-label)
+                ""))
             (if (> index 0)
                 (propertize (format "  (%d turn%s back)" index (if (= index 1) "" "s"))
                             'face 'agent-monitor-label)
@@ -1102,18 +1111,19 @@ window."
             "\n")
     (when (and prompt (not (string-empty-p prompt)))
       (insert (propertize "Prompt: " 'face 'agent-monitor-label) prompt "\n"))
-    ;; Only the card's reply is from a finished turn; a question asked
-    ;; in the current turn is not.
-    (when (and reply (not (string-empty-p reply)) (= index 0)
-               (not (equal status "done"))
-               (equal reply (agent-monitor-session-last-reply session)))
+    ;; Without a history, the reply is the card's, from the last
+    ;; finished turn.
+    (when (and reply (not (string-empty-p reply)) (null turn)
+               (not (equal status "done")))
       (insert (propertize "(From the previous turn; the agent has not finished this one.)"
                           'face 'agent-monitor-label)
               "\n"))
     (insert "\n")
     (agent-monitor-dashboard--keep-faces start (point))
     (if (or (null reply) (string-empty-p reply))
-        (insert "(No reply recorded for this session.)\n")
+        (insert (if turn
+                    "(Nothing written in this turn yet.)\n"
+                  "(No reply recorded for this session.)\n"))
       (insert (agent-monitor-dashboard--fit-tables
                reply (agent-monitor-dashboard--reply-fit-width win)))
       (unless (bolp) (insert "\n")))))

@@ -175,35 +175,60 @@ Those are left out."
           (alist-get 'content payload))
     (and texts (mapconcat #'identity (nreverse texts) "\n"))))
 
+(defun agent-monitor-codex--agent-text (payload)
+  "Return the text of PAYLOAD, an agent message item, or nil."
+  (let (texts)
+    (mapc (lambda (content)
+            (let ((text (alist-get 'text content)))
+              (when (and (equal (alist-get 'type content) "output_text")
+                         (stringp text))
+                (push text texts))))
+          (alist-get 'content payload))
+    (and texts (mapconcat #'identity (nreverse texts) "\n"))))
+
 (defun agent-monitor-codex--history-event (line)
-  "Return (reply . TEXT) or (prompt . TEXT) for rollout LINE, or nil.
-A reply is the last agent message of a finished turn (`task_complete'),
-as in the last reply on the card.  A prompt is a `user_message' event,
-or, in Codex versions that write none, a user message item."
+  "Return the event of rollout LINE for the reply history, or nil.
+The events are those of `agent-monitor-data-make-history':
+- (reply . TEXT): the last agent message of a finished turn
+  (`task_complete'), as in the last reply on the card;
+- (prompt . TEXT): a `user_message' event, or, in Codex versions that
+  write none, a user message item;
+- (text . TEXT): an agent message item, written as the turn goes on;
+- (end): a turn the user interrupted (`turn_aborted')."
   (let ((kind (cond ((string-match-p "\"task_complete\"" line) 'reply)
+                    ((string-match-p "\"turn_aborted\"" line) 'end)
                     ((or (string-match-p "\"user_message\"" line)
                          (string-match-p "\"role\":\"user\"" line))
-                     'prompt))))
-    (when kind
-      (let* ((obj (condition-case nil
-                      (json-parse-string line :object-type 'alist :null-object nil)
-                    (error nil)))
-             (type (alist-get 'type obj))
-             (payload (alist-get 'payload obj))
-             (ptype (alist-get 'type payload))
-             (text (cond
-                    ((eq kind 'reply)
-                     (and (equal type "event_msg")
-                          (equal ptype "task_complete")
-                          (alist-get 'last_agent_message payload)))
-                    ((and (equal type "event_msg") (equal ptype "user_message"))
-                     (alist-get 'message payload))
-                    ((and (equal type "response_item") (equal ptype "message")
-                          (equal (alist-get 'role payload) "user"))
-                     (agent-monitor-codex--user-text payload)))))
-        (and (stringp text)
-             (not (string-empty-p (string-trim text)))
-             (cons kind (string-trim text)))))))
+                     'prompt)
+                    ((string-match-p "\"role\":\"assistant\"" line) 'text))))
+    (if (eq kind 'end)
+        (and (string-match-p "\"payload\":{\"type\":\"turn_aborted\"" line)
+             (list 'end))
+      (when kind
+        (let* ((obj (condition-case nil
+                        (json-parse-string line :object-type 'alist :null-object nil)
+                      (error nil)))
+               (type (alist-get 'type obj))
+               (payload (alist-get 'payload obj))
+               (ptype (alist-get 'type payload))
+               (text (cond
+                      ((eq kind 'reply)
+                       (and (equal type "event_msg")
+                            (equal ptype "task_complete")
+                            (alist-get 'last_agent_message payload)))
+                      ((and (equal type "event_msg") (equal ptype "user_message"))
+                       (alist-get 'message payload))
+                      ((not (and (equal type "response_item") (equal ptype "message")))
+                       nil)
+                      ((eq kind 'text)
+                       (and (equal (alist-get 'role payload) "assistant")
+                            (agent-monitor-codex--agent-text payload)))
+                      ((equal (alist-get 'role payload) "user")
+                       (agent-monitor-codex--user-text payload)))))
+          (and (stringp text)
+               (not (string-empty-p (string-trim text)))
+               (cons kind (agent-monitor-data-stamp-time
+                           (string-trim text) (alist-get 'timestamp obj)))))))))
 
 (defun agent-monitor-codex-history (session)
   "Return the reply history of SESSION's rollout file, or nil.

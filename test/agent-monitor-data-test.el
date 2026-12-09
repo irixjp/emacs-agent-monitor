@@ -201,9 +201,11 @@
 
 (defun agent-monitor-data-test--claude-line (type text &rest extra)
   "Return a fictional Claude transcript line of TYPE saying TEXT.
-EXTRA is a plist: :stop for the stop reason, :sidechain, :tool, :meta."
+EXTRA is a plist: :stop for the stop reason, :sidechain, :tool, :meta,
+:time for the timestamp."
   (json-serialize
    `((type . ,type)
+     ,@(and (plist-get extra :time) `((timestamp . ,(plist-get extra :time))))
      ,@(and (plist-get extra :sidechain) '((isSidechain . t)))
      ,@(and (plist-get extra :meta) '((isMeta . t)))
      ,@(and (plist-get extra :tool) '((toolUseResult . ((ok . t)))))
@@ -243,12 +245,84 @@ EXTRA is a plist: :stop for the stop reason, :sidechain, :tool, :meta."
       (let* ((agent-monitor-data-history-chunk chunk)
              (h (agent-monitor-data-make-history
                  file #'agent-monitor-claude--history-event)))
+        ;; The turn just asked is the newest, with nothing written yet.
         (should (equal (agent-monitor-data-history-turn h 0)
-                       (cons "二つ目の依頼" (make-string 300 ?長))))
+                       '("三つ目の依頼")))
         (should (equal (agent-monitor-data-history-turn h 1)
+                       (cons "二つ目の依頼" (make-string 300 ?長))))
+        (should (equal (agent-monitor-data-history-turn h 2)
                        (cons "最初の依頼" "最初の答え")))
-        (should-not (agent-monitor-data-history-turn h 2))
+        (should-not (agent-monitor-data-history-turn h 3))
         (should (= (agent-monitor-history-offset h) 0))))))
+
+(ert-deftest agent-monitor-data-test-history-turn-under-way ()
+  ;; The newest turn is the one under way, its reply the last text
+  ;; written in it, even across tool calls.
+  (dolist (chunk '(64 1000000))
+    (agent-monitor-data-test--with-file file
+        (list (agent-monitor-data-test--claude-line "user" "前の依頼")
+              (agent-monitor-data-test--claude-line "assistant" "前の答え" :stop "end_turn")
+              (agent-monitor-data-test--claude-line "user" "直して")
+              (agent-monitor-data-test--claude-line "assistant" "調べます" :stop "tool_use")
+              (agent-monitor-data-test--claude-tool-line "Bash")
+              (agent-monitor-data-test--claude-line "assistant" "原因が分かりました" :stop "tool_use")
+              (agent-monitor-data-test--claude-tool-line "Bash")
+              (agent-monitor-data-test--claude-line "user" "tool output" :tool t))
+      (let* ((agent-monitor-data-history-chunk chunk)
+             (h (agent-monitor-data-make-history
+                 file #'agent-monitor-claude--history-event)))
+        (should (equal (agent-monitor-data-history-turn h 0)
+                       '("直して" . "原因が分かりました")))
+        (should (equal (agent-monitor-data-history-turn h 1)
+                       '("前の依頼" . "前の答え")))
+        (should-not (agent-monitor-data-history-turn h 2))))))
+
+(ert-deftest agent-monitor-data-test-history-times ()
+  ;; Each prompt and reply keeps the time of its line.
+  (agent-monitor-data-test--with-file file
+      (list (agent-monitor-data-test--claude-line
+             "user" "直して" :time "2026-12-09T02:44:27.233Z")
+            (agent-monitor-data-test--claude-line
+             "assistant" "直しました" :stop "end_turn" :time "2026-12-09T02:50:00.000Z")
+            (agent-monitor-data-test--claude-line "user" "次も"))
+    (let* ((h (agent-monitor-data-make-history
+               file #'agent-monitor-claude--history-event))
+           (turn (agent-monitor-data-history-turn h 1)))
+      (should (equal (agent-monitor-data-text-time (cdr turn))
+                     (parse-iso8601-time-string "2026-12-09T02:50:00Z")))
+      (should (equal (agent-monitor-data-text-time (car turn))
+                     (parse-iso8601-time-string "2026-12-09T02:44:27.233Z")))
+      ;; A line without a time.
+      (should-not (agent-monitor-data-text-time
+                   (car (agent-monitor-data-history-turn h 0))))))
+  (let ((event (agent-monitor-codex--history-event
+                (json-serialize '((timestamp . "2026-12-09T02:44:27Z")
+                                  (type . "event_msg")
+                                  (payload . ((type . "task_complete")
+                                              (last_agent_message . "済み"))))))))
+    (should (equal event '(reply . "済み")))
+    (should (equal (agent-monitor-data-text-time (cdr event))
+                   (parse-iso8601-time-string "2026-12-09T02:44:27Z")))))
+
+(ert-deftest agent-monitor-data-test-history-interrupt-and-command ()
+  ;; An interrupted turn ends with what was written so far; a local
+  ;; command and its output make no turn.
+  (agent-monitor-data-test--with-file file
+      (list (agent-monitor-data-test--claude-line "user" "直して")
+            (agent-monitor-data-test--claude-line "assistant" "途中まで" :stop "tool_use")
+            (agent-monitor-data-test--claude-tool-line "Bash")
+            (agent-monitor-data-test--claude-line "user" "[Request interrupted by user for tool use]")
+            (agent-monitor-data-test--claude-line "user" "やめて")
+            (agent-monitor-data-test--claude-line "assistant" "やめました" :stop "end_turn")
+            (agent-monitor-data-test--claude-line
+             "user" "<command-name>/model</command-name>")
+            (agent-monitor-data-test--claude-line
+             "user" "<local-command-stdout>Set model</local-command-stdout>"))
+    (let ((h (agent-monitor-data-make-history
+              file #'agent-monitor-claude--history-event)))
+      (should (equal (agent-monitor-data-history-turn h 0) '("やめて" . "やめました")))
+      (should (equal (agent-monitor-data-history-turn h 1) '("直して" . "途中まで")))
+      (should-not (agent-monitor-data-history-turn h 2)))))
 
 (defun agent-monitor-data-test--claude-tool-line (name)
   "Return a fictional Claude transcript line calling the tool NAME."
@@ -348,6 +422,19 @@ ANSWERS is an alist of (QUESTION-SYMBOL . ANSWER)."
                                                            (text . ,(car case))))))))))
                      (and (cdr case) (cons 'prompt (cdr case))))))
     (should (equal (agent-monitor-codex--history-event reply) '(reply . "直しました")))
+    ;; An agent message item, written as the turn goes on.
+    (should (equal (agent-monitor-codex--history-event
+                    (json-serialize
+                     `((type . "response_item")
+                       (payload . ((type . "message") (role . "assistant")
+                                   (content . ,(vector '((type . "output_text")
+                                                         (text . "調べます")))))))))
+                   '(text . "調べます")))
+    (should (equal (agent-monitor-codex--history-event
+                    (json-serialize '((type . "event_msg")
+                                      (payload . ((type . "turn_aborted")
+                                                  (reason . "interrupted"))))))
+                   '(end)))
     (should-not (agent-monitor-codex--history-event empty))
     (should-not (agent-monitor-codex--history-event other))))
 
@@ -365,7 +452,7 @@ ANSWERS is an alist of (QUESTION-SYMBOL . ANSWER)."
               (insert (mapconcat #'identity agent-monitor-data-test--claude-transcript "\n")
                       "\n")))
           (should (equal (agent-monitor-data-history-turn
-                          (agent-monitor-data-history session) 1)
+                          (agent-monitor-data-history session) 2)
                          '("最初の依頼" . "最初の答え")))
           ;; agy keeps no history.
           (should-not (agent-monitor-data-history

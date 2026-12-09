@@ -13,6 +13,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'parse-time)
 (require 'agent-monitor-osc)
 
 (declare-function agent-monitor-claude-enrich "agent-monitor-claude")
@@ -382,16 +383,41 @@ A turn whose tools printed more than this is shown without its prompt.")
 
 (defun agent-monitor-data-make-history (file classify)
   "Return a history of FILE, whose lines CLASSIFY turns into events.
-An event is (prompt . TEXT), (reply . TEXT), or, for an agent that asks
-the user questions mid-turn, (text . TEXT) for what it wrote, (ask
-. TEXT) for its questions, and (tool) for any other tool call or result.
+An event is (prompt . TEXT), (reply . TEXT), (text . TEXT) for other
+text the agent wrote, or, for an agent that asks the user questions
+mid-turn, (ask . TEXT) for its questions and (tool) for any other tool
+call or result.  (end) ends the turn under way, as when the user
+interrupts it, and (cancel) takes back the prompt before it, as for
+the output of a command run without the agent.
 A question ends a turn whose reply is the text written right before it,
 with no tool call between, or the questions when there is none; the
 answer comes as the next prompt.
+A turn not ended yet is the newest, its reply the last text written in
+it, or nil before any.
+CLASSIFY marks each TEXT with the time of its line, with
+`agent-monitor-data-stamp-time'.
 Nothing is read until a turn is asked for."
   (agent-monitor-data--new-history
    :file file :classify classify
    :offset (file-attribute-size (file-attributes file))))
+
+(defun agent-monitor-data-stamp-time (text time)
+  "Return TEXT, marked as written at TIME, an ISO 8601 string.
+TEXT keeps the mark through a turn of the history (as `equal' ignores
+it); `agent-monitor-data-text-time' reads it back."
+  (if (and (stringp time) (not (string-empty-p text)))
+      (propertize text 'agent-monitor-time time)
+    text))
+
+(defun agent-monitor-data-text-time (text)
+  "Return the time TEXT was written, as a Lisp timestamp, or nil.
+The time is the one `agent-monitor-data-stamp-time' marked TEXT with."
+  (let ((time (and (stringp text) (not (string-empty-p text))
+                   (get-text-property 0 'agent-monitor-time text))))
+    (and time
+         (condition-case nil
+             (parse-iso8601-time-string time)
+           (error nil)))))
 
 (defun agent-monitor-data--read-lines-before (file end bytes)
   "Return (START . LINES), the whole lines of FILE that end by byte END.
@@ -435,21 +461,30 @@ Return non-nil if there was more to read."
   "Return the turns read from HISTORY, newest first, as (PROMPT . REPLY).
 A reply's prompt is the last prompt before it; nil when that lies
 before what is read.  See `agent-monitor-data-make-history' for how a
-question makes a turn."
-  (let (prompt texts turns)
+question makes a turn, and for the turn not ended yet."
+  ;; TEXTS: text since the last tool call, for a question.  LATEST: the
+  ;; last text of the turn under way.  OPEN: a prompt has no reply yet.
+  (let (prompt texts latest open turns)
     (dolist (event (agent-monitor-history-events history))
       (cl-case (car event)
-        (prompt (setq prompt (cdr event) texts nil))
+        (prompt (setq prompt (cdr event) texts nil latest nil open t))
         (reply (push (cons prompt (cdr event)) turns)
-               (setq texts nil))
-        (text (push (cdr event) texts))
+               (setq texts nil latest nil open nil))
+        (text (push (cdr event) texts)
+              (setq latest (cdr event)))
         (ask (let ((reply (if texts
                               (mapconcat #'identity (nreverse texts) "\n\n")
                             (cdr event))))
                (unless (string-empty-p reply)
                  (push (cons prompt reply) turns))
-               (setq texts nil)))
+               (setq texts nil latest nil open nil)))
+        (end (when open
+               (push (cons prompt latest) turns))
+             (setq texts nil latest nil open nil))
+        (cancel (setq texts nil latest nil open nil))
         (t (setq texts nil))))
+    (when open
+      (push (cons prompt latest) turns))
     turns))
 
 (defun agent-monitor-data-history-turn (history index)

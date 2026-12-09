@@ -453,20 +453,52 @@ once BODY reads it through (funcall SENT)."
       (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n\n## 結論" text))
       (should (string-suffix-p (concat reply "\n") text))
       (should-not (string-match-p "previous turn" text)))
-    ;; Other states: the reply is the previous turn's.
+    ;; Without a history, in other states, the card's reply is the
+    ;; previous turn's.
     (should (string-match-p
              "previous turn"
              (agent-monitor-dashboard-test--reply-text
               (make-agent-monitor-session :type "claude" :status "busy"
                                           :last-reply reply))))
-    ;; A question asked in the current turn is not the previous turn's.
+    ;; A turn from the history is shown as it is, whatever the state.
+    (dolist (status '("busy" "blocked" "done"))
+      (with-temp-buffer
+        (agent-monitor-dashboard--insert-reply
+         (make-agent-monitor-session :type "claude" :status status
+                                     :last-reply reply)
+         '("依頼" . "候補は A と B です。") 0)
+        (should (string-match-p "^Prompt: 依頼$" (buffer-string)))
+        (should (string-match-p "^候補は A と B です。$" (buffer-string)))
+        (should-not (string-match-p "previous turn" (buffer-string)))))
+    ;; The header shows when the reply was written, or else the prompt.
+    (let* ((stamp (lambda (text time) (agent-monitor-data-stamp-time text time)))
+           (shown (lambda (time)
+                    (format-time-string "%Y-%m-%d %H:%M" (parse-iso8601-time-string time))))
+           (prompt (funcall stamp "依頼" "2026-12-09T02:44:27.233Z"))
+           (session (make-agent-monitor-session :type "claude" :cwd "/tmp/w"
+                                                :status "done")))
+      (with-temp-buffer
+        (agent-monitor-dashboard--insert-reply
+         session (cons prompt (funcall stamp "答え" "2026-12-09T03:10:00.000Z")) 1)
+        (should (string-match-p
+                 (concat "^\\[DONE\\] claude /tmp/w  "
+                         (funcall shown "2026-12-09T03:10:00.000Z")
+                         "  (1 turn back)$")
+                 (buffer-string))))
+      (with-temp-buffer
+        (agent-monitor-dashboard--insert-reply session (list prompt) 0)
+        (should (string-match-p
+                 (concat "^\\[DONE\\] claude /tmp/w  "
+                         (funcall shown "2026-12-09T02:44:27.233Z") "$")
+                 (buffer-string)))))
+    ;; The turn under way, before the agent writes anything.
     (with-temp-buffer
       (agent-monitor-dashboard--insert-reply
-       (make-agent-monitor-session :type "claude" :status "blocked"
+       (make-agent-monitor-session :type "claude" :status "busy"
                                    :last-reply reply)
-       '("依頼" . "候補は A と B です。") 0)
-      (should (string-match-p "^候補は A と B です。$" (buffer-string)))
-      (should-not (string-match-p "previous turn" (buffer-string))))
+       '("依頼") 0)
+      (should (string-match-p "^Prompt: 依頼$" (buffer-string)))
+      (should (string-match-p "Nothing written in this turn yet" (buffer-string))))
     ;; No reply (agy).
     (should (string-match-p
              "No reply recorded"

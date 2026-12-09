@@ -255,9 +255,12 @@ The events are those of `agent-monitor-data-make-history':
   last reply on the card;
 - (prompt . TEXT): a user message that is not a tool result or a meta
   message, or the user's answers to AskUserQuestion;
-- (text . TEXT): other assistant text, kept if a question follows;
+- (text . TEXT): other assistant text;
 - (ask . TEXT): an AskUserQuestion call, TEXT being its questions;
-- (tool): another tool call or result.
+- (tool): another tool call or result;
+- (end): the note that the user interrupted the turn;
+- (cancel): the output of a local command such as /model, which takes
+  back the command line before it as a prompt.
 Subagent (sidechain) messages are skipped.  Lines are parsed only when
 a quick look says they may hold text."
   (let ((kind (cond
@@ -290,8 +293,17 @@ a quick look says they may hold text."
                        (agent-monitor-claude--questions-text entry))
                       (t (string-trim (agent-monitor-claude--extract-text
                                        (alist-get 'content (alist-get 'message entry))))))))
+          (when text
+            (setq text (agent-monitor-data-stamp-time
+                        text (alist-get 'timestamp entry))))
           (cond
            ((eq kind 'ask) (cons 'ask (or text "")))
+           ((and (eq kind 'prompt) text
+                 (string-prefix-p "[Request interrupted by user" text))
+            (list 'end))
+           ((and (eq kind 'prompt) text
+                 (string-prefix-p "<local-command-stdout>" text))
+            (list 'cancel))
            ((and text (not (string-empty-p text)))
             (cons (if (eq kind 'answer) 'prompt kind) text))
            ((eq kind 'answer) (list 'tool))))))))

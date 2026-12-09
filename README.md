@@ -96,15 +96,22 @@ Add keys through its hook, for example to paste dictated text with
 ### Reading a reply in full
 
 `r` shows the session's last reply in `*agent-monitor-reply*`, in the
-dashboard's window, under the session's state, directory, and last
-prompt. When [markdown-mode](https://github.com/jrblevin/markdown-mode)
+dashboard's window, under the session's state, directory, and the
+prompt it answered. When [markdown-mode](https://github.com/jrblevin/markdown-mode)
 can be loaded, the buffer is in `gfm-view-mode`, so headings, emphasis,
 and code blocks show with their markup hidden; otherwise the reply shows
-as written, markup included. If the agent is not `DONE`,
-the reply is from the previous turn, and the buffer says so (unless it
-is a question of the current turn; see below). For Claude it
-is the last message of the turn; other text written before tool calls in
-the same turn is not included. agy has no reply on record.
+as written, markup included. For Claude and Codex it is read from the
+newest part of the transcript (or rollout file), whatever the agent's
+state: for a finished turn it is the last message of the turn (other
+text written before tool calls in the same turn is not included); for a
+turn still under way, the newest prompt and the last text the agent
+wrote since, or `(Nothing written in this turn yet.)`. An interrupted
+turn shows the last text written before the interruption, and the output
+of a local command such as `/model` is not a turn. The header shows
+when the reply was written (or, before any, when the prompt was sent),
+in local time, as `2026-12-09 11:44`. agy has no reply on
+record; if a card's reply is shown while the agent is not `DONE`, it is
+from the previous turn, and the buffer says so.
 
 In that buffer, listed at its top, `s` writes a prompt to the same agent,
 as in the dashboard, and the reply buffer is killed, going back to the
@@ -114,7 +121,7 @@ For Claude, a question asked with AskUserQuestion counts as a reply
 too: the text written right before it (or, without one, the questions)
 shows as a reply, and the answers as the next prompt, one
 `question → answer` per line; `g`
-reads the transcript again and shows the newest reply (the buffer does
+reads the transcript again and shows the newest turn (the buffer does
 not update by itself); `q` kills the buffer and goes back. These keys take precedence over
 those of `gfm-view-mode`.
 
