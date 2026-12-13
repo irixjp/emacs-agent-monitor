@@ -1,13 +1,14 @@
-;;; agent-monitor-resume.el --- Resume past agent sessions in vterm  -*- lexical-binding: t; -*-
+;;; agent-monitor-resume.el --- Resume past agent sessions in a terminal  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; `agent-monitor-resume' lists recent Claude Code, Codex, and agy
 ;; sessions from every configured account (Claude config dir /
 ;; CODEX_HOME / agy data dir), and
-;; resumes the chosen one in a new vterm in its working directory,
+;; resumes the chosen one in a new terminal (vterm or ghostel, see
+;; `agent-monitor-resume-terminal') in its working directory,
 ;; launched with the command that account uses (for example a shell
 ;; alias that sets CLAUDE_CONFIG_DIR).  A session that is running in a
-;; vterm right now is offered as a jump to that buffer instead, so one
+;; terminal right now is offered as a jump to that buffer instead, so one
 ;; conversation never runs in two terminals.
 
 ;;; Code:
@@ -27,8 +28,7 @@
 (declare-function agent-monitor-agy--conversations "agent-monitor-agy")
 (declare-function agent-monitor-agy--read-history "agent-monitor-agy")
 (declare-function vterm-other-window "vterm")
-(declare-function vterm-send-string "vterm")
-(declare-function vterm-send-return "vterm")
+(declare-function ghostel-create "ghostel")
 
 (defcustom agent-monitor-resume-commands
   '(("~/.claude" . "claude")
@@ -50,8 +50,14 @@ listed."
   :group 'agent-monitor)
 
 (defcustom agent-monitor-resume-send-delay 1.0
-  "Seconds to wait after opening a vterm before typing the resume command."
+  "Seconds to wait after opening a terminal before typing the resume command."
   :type 'number
+  :group 'agent-monitor)
+
+(defcustom agent-monitor-resume-terminal 'vterm
+  "Terminal in which `agent-monitor-resume' starts a session."
+  :type '(choice (const :tag "vterm" vterm)
+                 (const :tag "ghostel" ghostel))
   :group 'agent-monitor)
 
 ;;; --- Candidates ---
@@ -190,7 +196,7 @@ none."
       result)))
 
 (defun agent-monitor-resume--running-buffer (session)
-  "Return the vterm buffer where SESSION runs now, or nil.
+  "Return the terminal buffer where SESSION runs now, or nil.
 Uses the sessions last collected for the dashboard."
   (let ((live (cl-find-if
                (lambda (s)
@@ -249,10 +255,23 @@ ACCOUNT-WIDTH pads the account column so all candidates line up."
 
 ;;; --- Command ---
 
+(defun agent-monitor-resume--open-terminal ()
+  "Open a new terminal in another window and return its buffer.
+The terminal is the one `agent-monitor-resume-terminal' names; it starts
+in `default-directory'."
+  (pcase agent-monitor-resume-terminal
+    ('ghostel
+     (require 'ghostel)
+     (ghostel-create nil t))
+    (_
+     (require 'vterm)
+     (vterm-other-window t))))
+
 ;;;###autoload
 (defun agent-monitor-resume ()
-  "Pick a recent agent session from any account and resume it in vterm.
-A session already running in a vterm is shown there instead."
+  "Pick a recent agent session from any account and resume it in a terminal.
+The terminal is the one `agent-monitor-resume-terminal' names.  A session
+already running in a terminal is shown there instead."
   (interactive)
   (require 'agent-monitor-claude)
   (require 'agent-monitor-codex)
@@ -286,17 +305,14 @@ A session already running in a vterm is shown there instead."
        ((not (file-directory-p cwd))
         (user-error "Directory no longer exists: %s" cwd))
        (t
-        (require 'vterm)
         (let* ((command (agent-monitor-resume--command session))
                (buf (let ((default-directory (file-name-as-directory cwd)))
-                      (vterm-other-window t))))
+                      (agent-monitor-resume--open-terminal))))
           ;; Give the shell time to start so the typed command is not lost.
           (run-at-time agent-monitor-resume-send-delay nil
                        (lambda ()
                          (when (buffer-live-p buf)
-                           (with-current-buffer buf
-                             (vterm-send-string command)
-                             (vterm-send-return)))))
+                           (agent-monitor-data-send buf command))))
           (message "Resuming: %s" command)))))))
 
 (provide 'agent-monitor-resume)

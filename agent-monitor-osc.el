@@ -7,10 +7,17 @@
 ;; subagents.  Claude only reports after the terminal answers its
 ;; `ESC ] 7501 ; ?' probe, which vterm (libvterm) does not do.
 ;;
-;; `agent-monitor-osc-mode' adds :before advice to `vterm--filter'.  The advice
-;; answers the probe ahead of the DA1 reply that libvterm sends for the
-;; query that follows it, and keeps the latest report per vterm buffer.
+;; `agent-monitor-osc-mode' adds :before advice to `vterm--filter' once
+;; vterm is loaded (the mode never loads it).  The advice answers the
+;; probe ahead of the DA1 reply that libvterm sends for the query that
+;; follows it, and keeps the latest report per vterm buffer.
 ;; The output handed to vterm is never modified.
+;;
+;; ghostel parses OSC 7501 itself, answers the probe, and keeps the
+;; records in `ghostel-program-status'.  For a ghostel buffer the records
+;; are read from there; the mode only adds a function to
+;; `ghostel-program-status-functions' that remembers since when each
+;; record holds its state and announces the change.
 ;;
 ;; Wire grammar follows Orca's implementation
 ;; (src/shared/program-status/protocol.ts in stablyai/orca).
@@ -21,6 +28,8 @@
 (require 'subr-x)
 
 (defvar vterm-exit-functions)
+(defvar ghostel-program-status)
+(defvar ghostel-program-status-functions)
 (defvar agent-monitor-osc-mode)
 
 (defgroup agent-monitor-osc nil
@@ -62,7 +71,7 @@
   "Formatting characters that could disguise displayed text.")
 
 (defvar agent-monitor-osc-change-functions nil
-  "Abnormal hook run with the vterm buffer whose reported status changed.")
+  "Abnormal hook run with the terminal buffer whose reported status changed.")
 
 (defvar-local agent-monitor-osc--pending nil
   "Unfinished OSC 7501 bytes carried over from the previous chunk.")
@@ -72,6 +81,13 @@
 
 (defvar-local agent-monitor-osc--children nil
   "Alist (ID . PLIST) of child records in arrival order.")
+
+(defvar-local agent-monitor-osc--ghostel-memo nil
+  "Alist (ID . PLIST) about the records of a ghostel buffer, in arrival order.
+ID is \"\" for the root.  PLIST has :state (a symbol) and :since, the
+time the record entered that state, :app and :title, the last ones the
+record carried, and :stale, non-nil for a child left behind when the
+root went idle.")
 
 ;;; --- Parsing ---
 
@@ -277,35 +293,150 @@ Keep an unfinished trailing sequence for the next chunk."
               agent-monitor-osc--pending nil)
         (run-hook-with-args 'agent-monitor-osc-change-functions buffer)))))
 
+;;; --- ghostel ---
+
+(defun agent-monitor-osc--ghostel-p (buffer)
+  "Return non-nil if BUFFER is a ghostel terminal."
+  (provided-mode-derived-p (buffer-local-value 'major-mode buffer) 'ghostel-mode))
+
+(defun agent-monitor-osc--ghostel-change (id _old new)
+  "Remember record ID becoming NEW in the current ghostel buffer, and announce it.
+A member of `ghostel-program-status-functions'.  NEW is nil when the
+record was removed."
+  (condition-case err
+      (let ((cell (assoc id agent-monitor-osc--ghostel-memo)))
+        (if (null new)
+            (setq agent-monitor-osc--ghostel-memo
+                  (delq cell agent-monitor-osc--ghostel-memo))
+          (let* ((state (plist-get new :state))
+                 (memo (cdr cell))
+                 (since (if (and memo (eq (plist-get memo :state) state))
+                            (plist-get memo :since)
+                          (float-time)))
+                 (entry (list :state state :since since
+                              :app (or (plist-get new :app) (plist-get memo :app))
+                              :title (or (plist-get new :title) (plist-get memo :title)))))
+            (if cell
+                (setcdr cell entry)
+              (setq agent-monitor-osc--ghostel-memo
+                    (append agent-monitor-osc--ghostel-memo (list (cons id entry)))))
+            ;; As with vterm, idle leaves the children it finds behind.
+            (when (and (string-empty-p id) (eq state 'idle))
+              (dolist (c agent-monitor-osc--ghostel-memo)
+                (unless (string-empty-p (car c))
+                  (setcdr c (plist-put (cdr c) :stale t)))))))
+        (run-hook-with-args 'agent-monitor-osc-change-functions (current-buffer)))
+    (error
+     (message "agent-monitor-osc: %s" (error-message-string err)))))
+
+(defun agent-monitor-osc--ghostel-record (record memo)
+  "Return ghostel RECORD in the form of `agent-monitor-osc--root'.
+MEMO is what `agent-monitor-osc--ghostel-change' remembered about it."
+  (let ((state (plist-get record :state))
+        (kind (plist-get record :kind)))
+    (list :state (symbol-name state)
+          :kind (and kind (symbol-name kind))
+          :progress (plist-get record :progress)
+          :app (or (plist-get record :app) (plist-get memo :app))
+          :msg (agent-monitor-osc-display-text (plist-get record :msg))
+          :title (agent-monitor-osc-display-text
+                  (or (plist-get record :title) (plist-get memo :title)))
+          :since (and (eq (plist-get memo :state) state)
+                      (plist-get memo :since)))))
+
+(defun agent-monitor-osc--ghostel-children (buffer)
+  "Return the child records of ghostel BUFFER as (ID . PLIST).
+Children seen by `agent-monitor-osc--ghostel-change' come in arrival
+order after the others; those left behind by an idle root are dropped."
+  (let* ((records (buffer-local-value 'ghostel-program-status buffer))
+         (memos (buffer-local-value 'agent-monitor-osc--ghostel-memo buffer))
+         (known (cl-remove-if-not (lambda (m) (assoc (car m) records)) memos))
+         (unknown (cl-remove-if (lambda (r) (or (string-empty-p (car r))
+                                                (assoc (car r) memos)))
+                                records))
+         result)
+    (dolist (r (reverse unknown))
+      (push (cons (car r) (agent-monitor-osc--ghostel-record (cdr r) nil)) result))
+    (dolist (m known)
+      (unless (or (string-empty-p (car m)) (plist-get (cdr m) :stale))
+        (push (cons (car m) (agent-monitor-osc--ghostel-record
+                             (cdr (assoc (car m) records)) (cdr m)))
+              result)))
+    (nreverse result)))
+
+(defun agent-monitor-osc--ghostel-hook ()
+  "Add `agent-monitor-osc--ghostel-change' while the mode is on.
+Run once ghostel is loaded: adding to its hook earlier would bind the
+hook before its `defcustom', which then keeps nil for ghostel's own
+functions."
+  (when agent-monitor-osc-mode
+    (add-hook 'ghostel-program-status-functions #'agent-monitor-osc--ghostel-change)))
+
 ;;; --- Public API ---
 
 (defun agent-monitor-osc-state (buffer)
   "Return the root record plist reported in BUFFER, or nil."
   (and (buffer-live-p buffer)
-       (buffer-local-value 'agent-monitor-osc--root buffer)))
+       (if (agent-monitor-osc--ghostel-p buffer)
+           (let ((record (cdr (assoc "" (buffer-local-value
+                                         'ghostel-program-status buffer)))))
+             (and record
+                  (agent-monitor-osc--ghostel-record
+                   record (cdr (assoc "" (buffer-local-value
+                                         'agent-monitor-osc--ghostel-memo buffer))))))
+         (buffer-local-value 'agent-monitor-osc--root buffer))))
 
 (defun agent-monitor-osc-children (buffer)
   "Return child record plists of BUFFER, each with :id, in arrival order."
   (and (buffer-live-p buffer)
        (mapcar (lambda (cell) (cons :id (cons (car cell) (cdr cell))))
-               (buffer-local-value 'agent-monitor-osc--children buffer))))
+               (if (agent-monitor-osc--ghostel-p buffer)
+                   (agent-monitor-osc--ghostel-children buffer)
+                 (buffer-local-value 'agent-monitor-osc--children buffer)))))
+
+;;; --- Turning the mode on and off ---
+
+(defun agent-monitor-osc--vterm-hook ()
+  "Read OSC 7501 from vterm's output while the mode is on.
+Run once vterm is loaded, so turning the mode on never loads vterm."
+  (when agent-monitor-osc-mode
+    (if (fboundp 'vterm--filter)
+        (progn
+          (advice-add 'vterm--filter :before #'agent-monitor-osc--scan)
+          (add-hook 'vterm-exit-functions #'agent-monitor-osc--on-exit))
+      (display-warning 'agent-monitor "vterm--filter not found; OSC 7501 in vterm disabled"))))
 
 ;;;###autoload
 (define-minor-mode agent-monitor-osc-mode
-  "Answer OSC 7501 probes in vterm and record program status reports.
-Enable it before starting agents: Claude Code probes only at startup."
+  "Record the program status agents report over OSC 7501.
+In vterm, answer their probe and read the reports from the output;
+enable it before starting agents there: Claude Code probes only at
+startup.  ghostel answers the probe and keeps the reports itself.
+Neither terminal is loaded by the mode; it starts working in each once
+that terminal is loaded."
   :global t
   :group 'agent-monitor-osc
   (if agent-monitor-osc-mode
-      (if (or (fboundp 'vterm--filter)
-              (and (require 'vterm nil t) (fboundp 'vterm--filter)))
-          (progn
-            (advice-add 'vterm--filter :before #'agent-monitor-osc--scan)
-            (add-hook 'vterm-exit-functions #'agent-monitor-osc--on-exit))
-        (setq agent-monitor-osc-mode nil)
-        (display-warning 'agent-monitor "vterm--filter not found; OSC 7501 disabled"))
+      (let ((vterm (or (featurep 'vterm) (locate-library "vterm")))
+            (ghostel (or (featurep 'ghostel-status) (locate-library "ghostel"))))
+        (when vterm
+          (with-eval-after-load 'vterm
+            (agent-monitor-osc--vterm-hook)))
+        (when ghostel
+          (with-eval-after-load 'ghostel-status
+            (agent-monitor-osc--ghostel-hook)))
+        (unless (or vterm ghostel)
+          (setq agent-monitor-osc-mode nil)
+          (display-warning 'agent-monitor
+                           "Neither vterm nor ghostel found; OSC 7501 disabled")))
     (advice-remove 'vterm--filter #'agent-monitor-osc--scan)
-    (remove-hook 'vterm-exit-functions #'agent-monitor-osc--on-exit)))
+    ;; `remove-hook' would bind an unloaded hook to nil, which its
+    ;; `defcustom' then keeps; see `agent-monitor-osc--ghostel-hook'.
+    (when (boundp 'vterm-exit-functions)
+      (remove-hook 'vterm-exit-functions #'agent-monitor-osc--on-exit))
+    (when (boundp 'ghostel-program-status-functions)
+      (remove-hook 'ghostel-program-status-functions
+                   #'agent-monitor-osc--ghostel-change))))
 
 (provide 'agent-monitor-osc)
 ;;; agent-monitor-osc.el ends here

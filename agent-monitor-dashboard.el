@@ -10,8 +10,6 @@
 
 (defvar agent-monitor-refresh-interval)
 (declare-function agent-monitor-resume "agent-monitor-resume")
-(declare-function vterm-send-string "vterm")
-(declare-function vterm-send-return "vterm")
 (declare-function gfm-view-mode "markdown-mode")
 (defvar markdown-mode-hook)
 (defvar gfm-mode-hook)
@@ -89,7 +87,7 @@ nil keeps every session visible.  `i' toggles showing them."
 
 (defface agent-monitor-no-buffer
   '((t :foreground "gray50"))
-  "Face for sessions with no linked vterm buffer."
+  "Face for sessions with no linked terminal buffer."
   :group 'agent-monitor)
 
 (defface agent-monitor-session-name
@@ -134,7 +132,7 @@ to be used in narrow windows.")
   "Pending debounced redraw after OSC 7501 changes.")
 
 (defvar agent-monitor-dashboard--osc-unknown-buffer nil
-  "Non-nil when a changed vterm buffer belongs to no displayed session.")
+  "Non-nil when a changed terminal buffer belongs to no displayed session.")
 
 (defun agent-monitor-dashboard--status-text (status)
   "Return display text for STATUS string."
@@ -551,7 +549,7 @@ current window width when it changes."
 ;;; --- OSC 7501 driven redraw ---
 
 (defun agent-monitor-dashboard--on-osc-change (buffer)
-  "Schedule one redraw for a reported status change in vterm BUFFER."
+  "Schedule one redraw for a reported status change in terminal BUFFER."
   (when (get-buffer "*agent-monitor*")
     (unless (cl-some (lambda (s) (eq (agent-monitor-session-vterm-buffer s) buffer))
                      agent-monitor-dashboard--sessions)
@@ -678,13 +676,13 @@ its hook record is the only way to follow it within a turn."
   (remove-hook 'agent-monitor-osc-change-functions #'agent-monitor-dashboard--on-osc-change))
 
 (defun agent-monitor-goto-buffer ()
-  "Switch to the vterm buffer for the session at point."
+  "Switch to the terminal buffer for the session at point."
   (interactive)
   (let* ((session (agent-monitor-dashboard--session-at-point))
          (buf (and session (agent-monitor-session-vterm-buffer session))))
     (if buf
         (switch-to-buffer buf)
-      (message "No vterm buffer linked to this session"))))
+      (message "No terminal buffer linked to this session"))))
 
 (defun agent-monitor-dashboard--usable-last-window (buf)
   "Return the window that last showed BUF if `o' may display BUF there.
@@ -699,7 +697,7 @@ visible frame, and not dedicated to another buffer."
          win)))
 
 (defun agent-monitor-goto-buffer-other-window ()
-  "Open the vterm buffer for the session at point in another window.
+  "Open the terminal buffer for the session at point in another window.
 Use the window that last showed the buffer, as recorded by
 `agent-monitor-data--track-windows'.  When that window is gone or unusable,
 behave like `switch-to-buffer-other-window'."
@@ -713,7 +711,7 @@ behave like `switch-to-buffer-other-window'."
                                    (previous-window . ,win)
                                    (inhibit-same-window . t))
                                t)))
-      (message "No vterm buffer linked to this session"))))
+      (message "No terminal buffer linked to this session"))))
 
 (defconst agent-monitor-dashboard--prompt-ready-statuses '("idle" "done")
   "Statuses in which an agent takes a prompt from the dashboard.
@@ -724,7 +722,7 @@ In other states typed text could land in a pending question.")
   (let ((buf (and session (agent-monitor-session-vterm-buffer session))))
     (cond
      ((not session) "No session at point")
-     ((not (buffer-live-p buf)) "No vterm buffer linked to this session")
+     ((not (buffer-live-p buf)) "No terminal buffer linked to this session")
      (t (let ((status (agent-monitor-data-current-status session)))
           (unless (member status agent-monitor-dashboard--prompt-ready-statuses)
             (format "Not sent: the agent is %s (only IDLE or DONE takes a prompt)"
@@ -754,7 +752,7 @@ reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
   (let ((vt (and session (agent-monitor-session-vterm-buffer session))))
     (cond
      ((not session) (message "No session at point"))
-     ((not (buffer-live-p vt)) (message "No vterm buffer linked to this session"))
+     ((not (buffer-live-p vt)) (message "No terminal buffer linked to this session"))
      (t
       (let ((buf (get-buffer-create
                   (format "*agent-monitor-prompt: %s*" (buffer-name vt)))))
@@ -791,9 +789,7 @@ sent."
      (t
       (let ((vt (agent-monitor-session-vterm-buffer session))
             (return agent-monitor-dashboard--prompt-return))
-        (with-current-buffer vt
-          (vterm-send-string text t)
-          (vterm-send-return))
+        (agent-monitor-data-send vt text t)
         (quit-window t)
         (when (and return
                    (window-live-p (car return))
@@ -1052,7 +1048,7 @@ blocks are left alone."
 (defun agent-monitor-dashboard--latest-session (session)
   "Return the dashboard's current session for SESSION's agent, or SESSION.
 A full collection replaces the session objects, so a reply buffer looks
-its session up again by vterm buffer and agent type."
+its session up again by terminal buffer and agent type."
   (or (cl-find-if
        (lambda (s)
          (and (eq (agent-monitor-session-vterm-buffer s)

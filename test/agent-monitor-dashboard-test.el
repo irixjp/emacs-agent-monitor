@@ -432,7 +432,7 @@ once BODY reads it through (funcall SENT)."
     (kill-buffer buf)
     (should (equal (agent-monitor-dashboard--prompt-refusal
                     (make-agent-monitor-session :type "claude" :vterm-buffer buf))
-                   "No vterm buffer linked to this session"))))
+                   "No terminal buffer linked to this session"))))
 
 ;;; --- Reply buffer ---
 

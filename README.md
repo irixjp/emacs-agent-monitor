@@ -4,23 +4,23 @@
 
 ## Overview
 
-agent-monitor is an Emacs package that provides a dashboard for the AI coding agents (Claude Code, Codex, and Antigravity CLI `agy`) running in your vterm buffers.
+agent-monitor is an Emacs package that provides a dashboard for the AI coding agents (Claude Code, Codex, and Antigravity CLI `agy`) running in your vterm or ghostel buffers.
 
-For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` / `DONE`), its working directory, model, tokens in its context window, last prompt, and what it is doing right now, and jumps to its vterm buffer.
+For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` / `DONE`), its working directory, model, tokens in its context window, last prompt, and what it is doing right now, and jumps to its terminal buffer.
 
 ## Features
 
-- List the Claude Code, Codex, and agy sessions running in vterm buffers
+- List the Claude Code, Codex, and agy sessions running in vterm or ghostel buffers
 - Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
 - Show what the agent is doing (`Now:`) and Claude subagents
 - Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
-- Jump to the corresponding vterm buffer with `RET` / `o`
+- Jump to the corresponding terminal buffer with `RET` / `o`
 - Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is `sqlite3` for Codex and agy, which a collection runs only after their databases change
 
 ## Requirements
 
 - Emacs 27.1+
-- [vterm](https://github.com/akermu/emacs-libvterm)
+- [vterm](https://github.com/akermu/emacs-libvterm) and/or [ghostel](https://github.com/dakra/ghostel)
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://openai.com/index/introducing-codex/) CLI, and/or [Antigravity CLI](https://antigravity.google/) (`agy` 1.4.0+)
 - `ps` and `lsof` on `PATH`
 - `sqlite3` on `PATH` (for Codex and agy)
@@ -34,9 +34,13 @@ Add the package directory to your `load-path`, require it, and turn on
 ```emacs-lisp
 (add-to-list 'load-path "/path/to/emacs-agent-monitor")
 (require 'agent-monitor)
-(with-eval-after-load 'vterm
-  (agent-monitor-osc-mode 1))
+(agent-monitor-osc-mode 1)
 ```
+
+The mode does not load vterm or ghostel; it starts working in each once
+that terminal is loaded. With ghostel only, turning it on in your init
+file is optional: ghostel answers the probe itself, and `M-x
+agent-monitor` turns the mode on.
 
 ## Usage
 
@@ -53,8 +57,8 @@ once. A new agent shows as soon as it reports its first status over OSC
 
 | Key   | Action                                    |
 |-------|-------------------------------------------|
-| `RET` | Jump to the vterm buffer                  |
-| `o`   | Open vterm buffer in another window       |
+| `RET` | Jump to the terminal buffer               |
+| `o`   | Open terminal buffer in another window    |
 | `d`   | Open dired in the session's directory     |
 | `D`   | Show session detail (recent prompts, etc) |
 | `g`   | Refresh dashboard                         |
@@ -112,7 +116,7 @@ writes a message to the transcript only once its tool call ends, so
 while it asks a question, or runs a tool, the text written right before
 is not there yet, and `Now:` shows what the agent reports instead: the
 tool it runs, or what it waits for (for a question, Claude Code 2.1.340
-reports only `input needed`; the question itself is in the vterm
+reports only `input needed`; the question itself is in the terminal
 buffer, which `o` opens). An interrupted
 turn shows the last text written before the interruption, and the output
 of a local command such as `/model` is not a turn. The header shows
@@ -125,7 +129,7 @@ In that buffer, listed at its top, `s` writes a prompt to the same agent,
 as in the dashboard, and the reply buffer is killed, going back to the
 dashboard, once it is sent; `P` shows the reply before, and `N` the one after, each
 under the prompt it answered (the header says how many turns back);
-`o` opens the agent's vterm buffer in another window and `d` opens dired
+`o` opens the agent's terminal buffer in another window and `d` opens dired
 in its directory, as in the dashboard.
 For Claude, a question asked with AskUserQuestion counts as a reply
 too: the text written right before it (or, without one, the questions)
@@ -169,8 +173,9 @@ take exactly two columns; to align them by pixels, use
 
 `M-x agent-monitor-resume` (or `R` in the dashboard) lists the sessions of the
 last `agent-monitor-resume-days` (30) days from every Claude config dir,
-Codex home, and agy data dir, newest first, and resumes the one you pick in a new vterm in
-another window, in the session's working directory:
+Codex home, and agy data dir, newest first, and resumes the one you pick in a new terminal in
+another window, in the session's working directory. The terminal is
+vterm, or ghostel with `(setq agent-monitor-resume-terminal 'ghostel)`:
 
 ```
 [personal]      claude …opbox/home/src/coding-agent 11/24 14:05  last prompt…
@@ -185,11 +190,11 @@ gone are skipped). Codex sessions are the interactive (`cli`) threads in
 each home's `state_5.sqlite`. agy sessions are the conversations in
 `conversation_summaries.db` with a prompt in `history.jsonl` (print-mode
 runs such as `agy -p` write none), labelled with the title, or the last
-prompt when there is none. A session that is running in a vterm right
+prompt when there is none. A session that is running in a terminal right
 now is marked `(running)`, and picking it shows that buffer instead of
 starting a second copy of the conversation.
 
-The command typed into the new vterm comes from `agent-monitor-resume-commands`,
+The command typed into the new terminal comes from `agent-monitor-resume-commands`,
 which maps each directory to the command that starts that agent with it.
 With per-account shell aliases:
 
@@ -258,9 +263,13 @@ from the previous turn, so it is left out.
 ;; for display (default: 400)
 (setq agent-monitor-osc-text-max-length 400)
 
-;; Seconds to wait after opening a vterm before typing the resume
+;; Seconds to wait after opening a terminal before typing the resume
 ;; command (default: 1.0)
 (setq agent-monitor-resume-send-delay 1.0)
+
+;; Terminal `agent-monitor-resume' starts a session in: vterm or ghostel
+;; (default: vterm)
+(setq agent-monitor-resume-terminal 'vterm)
 ```
 
 #### Several accounts
@@ -282,7 +291,7 @@ agy's data directory is `agent-monitor-agy-dirs` (default
 
 | What | Where it comes from |
 |---|---|
-| Which agents run, and in which vterm | One `ps`: every `claude` / `codex` / `agy` process whose ancestor is the shell of a live vterm buffer. Agents in other terminals are not listed, nor is `agy` run in print mode (`-p`, `--print`, `--prompt`). |
+| Which agents run, and in which terminal | One `ps`: every `claude` / `codex` / `agy` process whose ancestor is the shell of a live vterm or ghostel buffer. Agents in other terminals are not listed, nor is `agy` run in print mode (`-p`, `--print`, `--prompt`). |
 | Working directory | `lsof`. For Claude, the `cwd` in `sessions/<pid>.json` in its config dir takes precedence once the file exists. |
 | Status, Claude's `Now:`, subagents | OSC 7501 reports the agent sends to the terminal |
 | Title, model, last prompt, last reply | Claude: the JSONL transcript. Codex: `state_5.sqlite` and `thread_history_1.sqlite` (opened read-only), and the rollout file. agy: title from `conversation_summaries.db` (opened read-only), last prompt from `history.jsonl`; no model or reply (agy stores them only in protobuf blobs). |
@@ -309,11 +318,12 @@ directory both show the newest conversation.
 Claude Code, Codex, and agy report their own state to the terminal with OSC 7501
 (the Program Status Protocol): `idle` / `working` / `done` / `blocked` /
 `error`, the reason for a block (`permission`, `question`, `auth`), a short
-message, and child records for subagents. `agent-monitor-osc-mode` reads these
-reports from vterm's output. They are the only source of the status.
+message, and child records for subagents. In vterm, `agent-monitor-osc-mode`
+reads these reports from the output; ghostel reads them itself (see
+[ghostel](#ghostel) below). They are the only source of the status.
 
 Claude Code and agy send nothing until the terminal answers their
-`ESC ] 7501 ; ?` probe, and they probe only once, at startup. vterm does not answer it, so the
+`ESC ] 7501 ; ?` probe, and they probe only once, at startup. vterm does not answer it, so once vterm is loaded the
 mode adds `:before` advice to `vterm--filter` that answers the probe and
 records the reports. The output handed to vterm is not changed. Turn the mode
 on in your init file, as in [Installation](#installation), so every agent
@@ -342,7 +352,8 @@ What each agent sends (checked with Claude Code 2.1.330, Codex 0.170.0, and agy 
 
 `DONE` means the agent finished a turn and nothing has happened since. It
 stays until the agent reports another state: your next prompt makes it
-`working`, Esc makes it `idle`.
+`working`, Esc makes it `idle`. In ghostel it also becomes `IDLE` once
+you look at the buffer (see below).
 
 A report is applied only to an agent of the kind that sent it, so a buffer
 that switched from Claude to Codex does not show a stale state. Reports live
@@ -352,6 +363,22 @@ Side effect: once the probe is answered, Claude Code stops putting its
 spinner glyph in the terminal title, and the title becomes a summary of the
 current task. With `vterm-buffer-name-string` set, buffer names change the
 same way. agent-monitor does not read titles.
+
+#### ghostel
+
+ghostel parses OSC 7501 itself, answers the probe, and keeps the reports
+of each buffer (`ghostel-program-status`); the dashboard reads them from
+there. So in ghostel an agent started before `agent-monitor-osc-mode` is
+on reports its status too; only the time spent in the state is missing
+until its next change, which the mode records through
+`ghostel-program-status-functions`.
+
+The status follows ghostel's records, which differ from vterm's in one
+way: ghostel acknowledges `done` as `idle` when you look at the buffer
+(`ghostel-status-auto-acknowledge`, default `seen`), so the dashboard
+shows `IDLE` from then on. Set that variable to `input` or nil to keep
+`DONE` until you type into the terminal or the agent reports again; this
+also changes ghostel's own mode line.
 
 ### What Codex is doing (`Now:`), from a hook
 
@@ -388,10 +415,11 @@ a Codex session is `BUSY` or `ASKING` and the dashboard is visible.
 
 ```
 agent-monitor.el            Entry point, M-x agent-monitor
-agent-monitor-data.el       Session struct, finding agents in vterm
-                            buffers (ps / lsof), status from OSC 7501
+agent-monitor-data.el       Session struct, finding agents in vterm and
+                            ghostel buffers (ps / lsof), status from OSC 7501
 agent-monitor-osc.el        OSC 7501 (Program Status Protocol): answers the
-                            probe in vterm and keeps each buffer's reports
+                            probe in vterm and keeps each buffer's reports;
+                            reads ghostel's records
 agent-monitor-claude.el     Claude: sessions/<pid>.json and the transcript
 agent-monitor-codex.el      Codex: SQLite databases, rollout file, hook record
 agent-monitor-agy.el        agy: conversation_summaries.db and history.jsonl

@@ -2,8 +2,8 @@
 
 ;;; Commentary:
 ;; Common data layer.  A collection lists the agents running in vterm
-;; buffers: one asynchronous `ps' finds every `claude', `codex', and
-;; `agy' process whose ancestor is the shell of a live vterm buffer, and one
+;; and ghostel buffers: one asynchronous `ps' finds every `claude', `codex',
+;; and `agy' process whose ancestor is the shell of a live terminal buffer, and one
 ;; asynchronous `lsof' reads their working directories.  Each agent's
 ;; module then fills in title, model, prompt, and reply, and its status
 ;; comes from the OSC 7501 reports `agent-monitor-osc-mode' recorded in
@@ -25,6 +25,14 @@
 (declare-function agent-monitor-agy-detail "agent-monitor-agy")
 (declare-function agent-monitor-claude-history "agent-monitor-claude")
 (declare-function agent-monitor-codex-history "agent-monitor-codex")
+(declare-function vterm-send-string "vterm")
+(declare-function vterm-send-return "vterm")
+(declare-function ghostel-send-string "ghostel")
+(declare-function ghostel-paste-string "ghostel")
+(declare-function ghostel-send-key "ghostel")
+(defvar vterm--process)
+(defvar ghostel--process)
+(defvar ghostel--pid)
 
 (cl-defstruct agent-monitor-session
   type
@@ -51,7 +59,7 @@
   ;; Tokens in the context window as of the last request, or nil.
   context)
 
-;;; --- Finding agents in vterm buffers ---
+;;; --- Finding agents in terminal buffers ---
 
 (defconst agent-monitor-data--agent-programs
   '(("claude" . "claude") ("codex" . "codex") ("agy" . "agy"))
@@ -64,19 +72,49 @@ Such a run (for example one a Claude in vterm starts) is not a session
 in the terminal.")
 
 (defconst agent-monitor-data--max-depth 8
-  "How many parents to walk up from an agent to its vterm shell.")
+  "How many parents to walk up from an agent to its terminal's shell.")
 
-(defun agent-monitor-data--get-vterm-buffers ()
-  "Return a hash table mapping shell-PID -> vterm buffer."
+(defun agent-monitor-data--terminal-pid (buffer)
+  "Return the PID of the shell of terminal BUFFER, or nil.
+BUFFER counts when it is a vterm or ghostel buffer whose process lives.
+For ghostel the PID is that of the child it started (the shell, or
+`login' when it wraps the shell), also when ghostel owns the PTY and
+its process is an event pipe."
+  (with-current-buffer buffer
+    (cond
+     ((eq major-mode 'vterm-mode)
+      (and (boundp 'vterm--process)
+           (processp vterm--process)
+           (process-live-p vterm--process)
+           (process-id vterm--process)))
+     ((derived-mode-p 'ghostel-mode)
+      (and (boundp 'ghostel--process)
+           (processp ghostel--process)
+           (process-live-p ghostel--process)
+           (boundp 'ghostel--pid)
+           (integerp ghostel--pid)
+           ghostel--pid)))))
+
+(defun agent-monitor-data--get-terminal-buffers ()
+  "Return a hash table mapping shell-PID -> vterm or ghostel buffer."
   (let ((table (make-hash-table :test 'eql)))
     (dolist (buf (buffer-list))
-      (with-current-buffer buf
-        (when (and (eq major-mode 'vterm-mode)
-                   (boundp 'vterm--process)
-                   vterm--process
-                   (process-live-p vterm--process))
-          (puthash (process-id vterm--process) buf table))))
+      (let ((pid (agent-monitor-data--terminal-pid buf)))
+        (when pid
+          (puthash pid buf table))))
     table))
+
+(defun agent-monitor-data-send (buffer text &optional paste)
+  "Type TEXT and then Enter into terminal BUFFER.
+With PASTE non-nil TEXT is sent as a bracketed paste, so its newlines
+do not submit it.  BUFFER is a vterm or ghostel buffer."
+  (with-current-buffer buffer
+    (if (derived-mode-p 'ghostel-mode)
+        (progn
+          (if paste (ghostel-paste-string text) (ghostel-send-string text))
+          (ghostel-send-key "return"))
+      (vterm-send-string text paste)
+      (vterm-send-return))))
 
 (defun agent-monitor-data--agent-type (args)
   "Return the session type of a process whose command line is ARGS, or nil.
@@ -108,10 +146,11 @@ PID -> session type of the agent processes."
     (cons ppids (nreverse agents))))
 
 (defun agent-monitor-data--agents-in-vterm (ppids agents vterm-table)
-  "Return (PID TYPE BUFFER) for each of AGENTS that runs in a vterm.
-PPIDS maps PID -> PPID; AGENTS is an alist PID -> type; VTERM-TABLE maps
-shell PID -> vterm buffer.  An agent whose ancestor is an agent of the
-same type is a helper process of that agent and is left out."
+  "Return (PID TYPE BUFFER) for each of AGENTS that runs in a terminal.
+PPIDS maps PID -> PPID; AGENTS is an alist PID -> type; VTERM-TABLE
+maps shell PID -> vterm or ghostel buffer.  An agent whose ancestor is
+an agent of the same type is a helper process of that agent and is
+left out."
   (let (result)
     (dolist (agent agents)
       (let ((pid (car agent))
@@ -140,10 +179,10 @@ same type is a helper process of that agent and is left out."
               (push (cons pid (substring line 1)) result)))))
     result))
 
-;;; --- Last window that showed an agent's vterm buffer ---
+;;; --- Last window that showed an agent's terminal buffer ---
 
 (defvar-local agent-monitor-data--last-window nil
-  "Window that most recently showed this agent's vterm buffer.")
+  "Window that most recently showed this agent's terminal buffer.")
 
 (defun agent-monitor-data--on-window-buffer (window)
   "Remember WINDOW if it shows the current buffer.
@@ -226,7 +265,7 @@ not called when a newer collection than GEN has started."
                                  output))))))))))
 
 (defun agent-monitor-data--collect-async (callback)
-  "Collect the agents running in vterm buffers asynchronously.
+  "Collect the agents running in vterm and ghostel buffers asynchronously.
 Call CALLBACK with the list of sessions.  A collection still running
 is killed first, and its results are discarded."
   (agent-monitor-data--kill-pending)
@@ -237,7 +276,7 @@ is killed first, and its results are discarded."
        (let* ((parsed (agent-monitor-data--parse-ps (or ps-output "")))
               (found (agent-monitor-data--agents-in-vterm
                       (car parsed) (cdr parsed)
-                      (agent-monitor-data--get-vterm-buffers))))
+                      (agent-monitor-data--get-terminal-buffers))))
          (if (null found)
              (funcall callback nil)
            (agent-monitor-data--run
@@ -328,7 +367,7 @@ dashboard last drew SESSION.  \"running\" when there is no report."
    (plist-get (agent-monitor-data--osc-root session) :state)))
 
 (defun agent-monitor-data-apply-osc (session)
-  "Set SESSION's status from the OSC 7501 report of its vterm buffer.
+  "Set SESSION's status from the OSC 7501 report of its terminal buffer.
 Applied only when the reporting app matches the session type, so a
 buffer that switched agents, or a crashed agent that never cleared its
 record, cannot leak a stale state.  Without a report the status is

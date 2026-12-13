@@ -235,5 +235,36 @@ Return (BUFFER REPLIES CHANGES)."
                          '("working" "blocked" "done" "idle" "error" "weird"))
                  '("busy" "waiting" "done" "idle" "error" "running"))))
 
+;;; --- Mode ---
+
+(ert-deftest agent-monitor-osc-test-mode-waits-for-vterm ()
+  ;; vterm is not on `load-path' under -Q; pretend it is installed.
+  (should-not (featurep 'vterm))
+  (let ((required nil))
+    (cl-letf (((symbol-function 'locate-library)
+               (lambda (lib &rest _) (and (equal lib "vterm") "/x/vterm.el")))
+              ((symbol-function 'require)
+               (let ((orig (symbol-function 'require)))
+                 (lambda (feature &rest args)
+                   (when (eq feature 'vterm) (setq required t))
+                   (apply orig feature args)))))
+      (unwind-protect
+          (progn
+            (agent-monitor-osc-mode 1)
+            (should agent-monitor-osc-mode)
+            (should-not required)
+            (should-not (boundp 'vterm-exit-functions))
+            (agent-monitor-osc-mode -1)
+            (should-not (boundp 'vterm-exit-functions))
+            (agent-monitor-osc-mode 1)
+            (defalias 'vterm--filter #'ignore)
+            (defvar vterm-exit-functions nil)
+            (provide 'vterm)
+            (should (advice-member-p #'agent-monitor-osc--scan 'vterm--filter))
+            (should (memq #'agent-monitor-osc--on-exit vterm-exit-functions)))
+        (agent-monitor-osc-mode -1))
+      (should-not (advice-member-p #'agent-monitor-osc--scan 'vterm--filter))
+      (should-not vterm-exit-functions))))
+
 (provide 'agent-monitor-osc-test)
 ;;; agent-monitor-osc-test.el ends here

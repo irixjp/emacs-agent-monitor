@@ -1,4 +1,4 @@
-;;; agent-monitor.el --- Dashboard for AI coding agents in vterm  -*- lexical-binding: t; -*-
+;;; agent-monitor.el --- Dashboard for AI coding agents in vterm and ghostel  -*- lexical-binding: t; -*-
 
 ;; Author: agent-monitor contributors
 ;; Version: 0.2.0
@@ -8,9 +8,10 @@
 
 ;;; Commentary:
 ;; Provides a dashboard buffer to monitor the AI coding agents (Claude
-;; Code, Codex, and Antigravity CLI) running in Emacs vterm buffers.  Shows each
-;; session's state, working directory, model, last prompt, and what it
-;; is doing, jumps to its vterm buffer, and resumes past sessions.
+;; Code, Codex, and Antigravity CLI) running in Emacs vterm or ghostel
+;; buffers.  Shows each session's state, working directory, model, last
+;; prompt, and what it is doing, jumps to its terminal buffer, and resumes
+;; past sessions.
 ;;
 ;; Usage: M-x agent-monitor
 
@@ -24,12 +25,12 @@
 (require 'agent-monitor-resume)
 
 (defgroup agent-monitor nil
-  "Dashboard for AI coding agents in vterm."
+  "Dashboard for AI coding agents in vterm and ghostel."
   :group 'tools
   :prefix "agent-monitor-")
 
 (defcustom agent-monitor-refresh-interval 30
-  "Seconds between scans for agents started or ended in vterm buffers.
+  "Seconds between scans for agents started or ended in terminal buffers.
 Status changes reported over OSC 7501 are shown at once regardless."
   :type 'integer
   :group 'agent-monitor)
@@ -37,8 +38,9 @@ Status changes reported over OSC 7501 are shown at once regardless."
 (defcustom agent-monitor-osc-enable t
   "When non-nil, `agent-monitor' turns on `agent-monitor-osc-mode'.
 Claude Code and agy probe for OSC 7501 support only at startup, so a
-session started before the mode is on shows RUNNING.  Turn the mode on in your
-init file to cover every session."
+session started in vterm before the mode is on shows RUNNING.  Turn the
+mode on in your init file to cover every session.  ghostel answers the
+probe itself, so its sessions report either way."
   :type 'boolean
   :group 'agent-monitor)
 
