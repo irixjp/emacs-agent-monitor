@@ -95,17 +95,108 @@
                 :type "claude" :pid 4 :status "idle" :title "rest" :cwd "/tmp/i"
                 :last-prompt "p" :state-since now))
          (text (agent-monitor-dashboard-test--render (list asking done busy idle))))
-    ;; ASKING: details, model, one-line prompt.
-    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nModel: m\nPrompt: please clean\nNow: approve Bash: rm x\n" text))
-    ;; DONE: Markdown scaffolding dropped from the reply.
-    (should (string-match-p "\\[DONE 0:0[0-9]\\] claude: fin\nPath: /tmp/d\nPrompt: do it\nReply: 結果\n       code\n       全部終わりました。 …\n" text))
-    ;; BUSY: model and context, and what it is doing.  IDLE: one line.
-    (should (string-match-p "\\[BUSY 0:0[0-9]\\] codex: work\nModel: gpt  Context: 41.7K\nNow: Writing foo.el\n─" text))
-    (should (string-match-p "\\[IDLE 0:0[0-9]\\] claude: rest\n\\'" text))
+    ;; Every state shows the same fields, one line each.
+    (should (string-match-p "\\[ASKING 0:0[0-9]\\] claude: ask\nPath: /tmp/a\nModel: m\nPrompt: please clean\nNow: approve Bash: rm x\n─" text))
+    ;; DONE: the reply's first line, Markdown scaffolding dropped.
+    (should (string-match-p "\\[DONE 0:0[0-9]\\] claude: fin\nPath: /tmp/d\nPrompt: do it\nReply: 結果 …\n─" text))
+    (should (string-match-p "\\[BUSY 0:0[0-9]\\] codex: work\nPath: /tmp/b\nModel: gpt  Context: 41.7K\nPrompt: p\nNow: Writing foo.el\n─" text))
+    (should (string-match-p "\\[IDLE 0:0[0-9]\\] claude: rest\nPath: /tmp/i\nPrompt: p\n\\'" text))
     ;; Full view: Path, Model, Prompt, Now, in that order.
     (should (string-match-p
              "\nPath: /tmp/a\nModel: m\nPrompt: please clean\nNow: approve Bash: rm x\n"
-             (agent-monitor-dashboard-test--render (list asking) 'full)))))
+             (agent-monitor-dashboard-test--render (list asking) 'full)))
+    ;; Full view: the reply takes a few lines.
+    (should (string-match-p
+             "\nPrompt: do it\nReply: 結果\n       code\n       全部終わりました。 …\n"
+             (agent-monitor-dashboard-test--render (list done) 'full)))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-only-when-turn-ended ()
+  ;; The reply shows for DONE and IDLE (ghostel turns DONE into IDLE once
+  ;; seen); in other states it is from the previous turn.
+  (dolist (compact '(nil full))
+    (dolist (status '("done" "idle" "busy" "waiting" "error" "running"))
+      (let ((text (agent-monitor-dashboard-test--render
+                   (list (make-agent-monitor-session
+                          :type "claude" :pid 1 :status status :title "t" :cwd "/tmp"
+                          :last-prompt "p" :last-reply "the reply"))
+                   compact)))
+        (should (eq (and (string-match-p "^Reply: the reply$" text) t)
+                    (and (member status '("done" "idle")) t)))))))
+
+(ert-deftest agent-monitor-dashboard-test-compact-cuts-each-line ()
+  (let* ((long (mapconcat #'identity (make-list 200 "word") " "))
+         (session (make-agent-monitor-session
+                   :type "claude" :pid 1 :status "done" :title long
+                   :cwd (concat "/tmp/" (mapconcat #'identity (make-list 30 "dir") "/")
+                                "/project")
+                   :model long :last-prompt long :activity long
+                   :last-reply (concat long "\nsecond line")))
+         (text (agent-monitor-dashboard-test--render (list session)))
+         (width (window-width))
+         (lines (split-string text "\n" t))
+         (card (nthcdr (1+ (length agent-monitor-dashboard--keybinding-hint)) lines)))
+    ;; Status line, Path, Model, Prompt, Now, Reply: one line each.
+    (should (= (length card) 6))
+    (dolist (line card)
+      (should (<= (string-width line) (- width 2))))
+    ;; The path keeps its end, the project.
+    (should (string-match-p "^Path: ….*/dir/project$" text))
+    (should (string-match-p "^\\[DONE\\] claude: word.*…$" text))
+    (should (string-match-p "^Model: word.*…$" text))
+    (dolist (label '("Prompt: word" "Now: word" "Reply: word"))
+      (should (string-match-p (concat "^" label ".* …$") text)))
+    ;; The full view wraps instead of cutting the path.
+    (should (string-match-p "^Path: /tmp/dir/"
+                            (agent-monitor-dashboard-test--render (list session) 'full)))))
+
+(ert-deftest agent-monitor-dashboard-test-insert-field-cuts-long-text ()
+  ;; Text far longer than the lines shown is cut before wrapping, and the
+  ;; lines shown are those of the uncut text.
+  (let ((long (mapconcat (lambda (i) (format "w%d" i)) (number-sequence 1 5000) " ")))
+    (dolist (max-lines '(1 3))
+      (let ((cut (with-temp-buffer
+                   (agent-monitor-dashboard--insert-field "Prompt: " long 40 max-lines)
+                   (buffer-string)))
+            (whole (with-temp-buffer
+                     (let ((fill-column 30))
+                       (insert long)
+                       (fill-region (point-min) (point-max))
+                       (split-string (buffer-string) "\n")))))
+        (let ((shown (split-string cut "\n" t))
+              (expected (cons (concat "Prompt: " (car whole))
+                              (mapcar (lambda (l) (concat "        " l))
+                                      (seq-take (cdr whole) (1- max-lines))))))
+          (should (= (length shown) max-lines))
+          (should (equal (butlast shown) (butlast expected)))
+          ;; The last line is cut to make room for the ellipsis.
+          (let ((last-line (car (last shown))))
+            (should (string-suffix-p " …" last-line))
+            (should (string-prefix-p (substring last-line 0 -2) (car (last expected))))
+            (should (<= (string-width last-line) (- 40 2)))))))))
+
+(ert-deftest agent-monitor-dashboard-test-header-colors-nonzero-counts ()
+  (with-temp-buffer
+    (agent-monitor-dashboard-mode)
+    (agent-monitor-dashboard--update-header
+     (list (make-agent-monitor-session :type "claude" :pid 1 :status "busy")
+           (make-agent-monitor-session :type "claude" :pid 2 :status "done")))
+    (let* ((header header-line-format)
+           (face-of (lambda (text)
+                      (let ((pos (string-match (regexp-quote text) header)))
+                        (should pos)
+                        (get-text-property pos 'face header)))))
+      (should (eq (funcall face-of "1 busy") 'agent-monitor-status-busy))
+      (should (eq (funcall face-of "1 done") 'agent-monitor-status-done))
+      (should-not (funcall face-of "0 idle"))
+      (should-not (funcall face-of "2 total"))
+      (should-not (string-match-p "ASKING" header)))))
+
+(ert-deftest agent-monitor-dashboard-test-quiet-idle-shown-by-default ()
+  (should-not (default-value 'agent-monitor-dashboard-stale-after))
+  (let ((quiet (make-agent-monitor-session :type "claude" :pid 1 :status "idle"
+                                           :title "quiet" :state-since (- (float-time) 4000))))
+    (should (string-match-p "\\[IDLE 1:06:[0-9][0-9]\\] claude: quiet"
+                            (agent-monitor-dashboard-test--render (list quiet))))))
 
 (ert-deftest agent-monitor-dashboard-test-quiet-idle-collapses ()
   (let* ((old (- (float-time) 4000))

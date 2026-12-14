@@ -65,7 +65,7 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `n`   | Next session                              |
 | `p`   | Previous session                          |
 | `q`   | Quit dashboard                            |
-| `i`   | Show / hide quiet idle sessions           |
+| `i`   | Show / hide quiet idle sessions (with `agent-monitor-dashboard-stale-after` set) |
 | `v`   | Switch between compact and full cards     |
 | `R`   | Resume a past session (`agent-monitor-resume`) |
 | `s`   | Write a prompt to the agent, sent with `C-c C-c` (IDLE / DONE only) |
@@ -212,32 +212,52 @@ directory yourself. Directories missing from the alist are not listed.
 ### Cards for a small window
 
 The dashboard is meant to stay open in a small window, so by default
-(`agent-monitor-dashboard-compact`) each card's size follows its state:
+(`agent-monitor-dashboard-compact`) every card, whatever its state,
+shows each of its fields on one line, cut with `…` where it does not
+fit:
 
-| State | Card |
+```
+[ASKING 1:15] claude: Refactor the dashboard re…
+Path: /tmp/work/projects/emacs-agent-monitor
+Model: claude-opus-5-5  Context: 84.6K
+Prompt: Make every card show all of its fields …
+Now: approve Bash: emacs -Q --batch -L . -l ert
+```
+
+| Line | Shown |
 |---|---|
-| `ASKING` | status line, `Path:`, `Model:`, one-line `Prompt:`, `Now:` (what it waits for) |
-| `DONE` | status line, `Path:`, `Model:`, one-line `Prompt:`, `Reply:` (the first lines of what the agent last said) |
-| `ERROR` | status line, `Path:`, `Model:`, one-line `Prompt:`, `Now:` |
-| `BUSY` | status line, `Model:`, `Now:` (what it is doing) |
-| `IDLE` / `RUNNING` | status line only |
+| status line | always: state, time in it, agent, title |
+| `Path:` | always; a long path is cut at its start, so the project stays |
+| `Model:` | when the model or the context is known |
+| `Prompt:` | always (`(none)` before the first prompt) |
+| `Now:` | when the agent reports what it is doing or waits for |
+| `Reply:` | for `DONE` and `IDLE`: the start of what the agent last said |
 
-`ASKING` cards are tinted (`agent-monitor-card-asking`) so the cards
-waiting on you stand out. The
-full reply is in the detail view (`D`). Sessions that have
-been `IDLE` longer than `agent-monitor-dashboard-stale-after` (30 minutes)
-collapse into one summary line; `i` shows them. `v` switches to the full
-cards, which show `Path:`, `Model:`, `Prompt:`, and `Now:` in every state
-(`Model:` and `Now:` when known).
+`v` switches to the full cards, where `Prompt:` and `Reply:` take up to
+3 lines and `Now:` up to 2. `ASKING` cards are tinted
+(`agent-monitor-card-asking`) so the cards waiting on you stand out. The
+full reply is in the reply buffer (`r`) and the detail view (`D`).
+
+The header line counts the sessions by state; a count that is not zero
+has the color of its cards.
 
 The `Model:` line also shows the tokens in the context window as of the
 agent's last request: `Model: claude-opus-5-5  Context: 84.6K`. It is
 left out until the first reply of a session (and after `/clear`), and
 for agy.
 
-`Reply:` is shown only for `DONE`, in both views: it is the result of the
-turn that just ended. While an agent works or asks, the reply on record is
-from the previous turn, so it is left out.
+`Reply:` is shown for `DONE` and `IDLE`, in both views: it is the result
+of the turn that ended last. `IDLE` shows it too because ghostel turns
+`DONE` into `IDLE` once you look at the buffer (see [ghostel](#ghostel)).
+While an agent works or asks, the reply on record is from the previous
+turn, so it is left out. Right after you interrupt a turn with Esc, the
+card is `IDLE` with the interrupted prompt and the reply of the turn
+before it, since the interrupted turn has none.
+
+Sessions are never hidden by default. To collapse sessions that have
+been `IDLE` for a long time into one summary line, set
+`agent-monitor-dashboard-stale-after` to a number of seconds; `i` then
+shows or hides them.
 
 ### Configuration
 
@@ -250,11 +270,11 @@ from the previous turn, so it is left out.
 ;; is on a visible frame; state changes redraw immediately regardless.
 (setq agent-monitor-dashboard-tick-interval 10)
 
-;; Size cards by state for a small window (default: t)
+;; Show each field of a card on one line, for a small window (default: t)
 (setq agent-monitor-dashboard-compact t)
 
-;; Collapse sessions IDLE for this many seconds, or nil to never (default: 1800)
-(setq agent-monitor-dashboard-stale-after 1800)
+;; Collapse sessions IDLE for this many seconds, or nil to never (default: nil)
+(setq agent-monitor-dashboard-stale-after nil)
 
 ;; Seconds to gather OSC 7501 status changes before one redraw (default: 0.3)
 (setq agent-monitor-dashboard-osc-debounce 0.3)

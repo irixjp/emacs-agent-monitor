@@ -59,15 +59,17 @@ supplies activity is BUSY or ASKING.  nil disables it."
   "Timer that re-reads provider activity.")
 
 (defcustom agent-monitor-dashboard-compact t
-  "When non-nil, size each card by its state for small windows.
-ASKING, DONE, and ERROR get details, BUSY gets what it is doing, and
-other states get one line.  `v' toggles this in the dashboard."
+  "When non-nil, show each field of a card on one line, for small windows.
+Text that does not fit is cut.  When nil, the prompt, what the agent
+is doing, and its reply take a few lines each.  `v' toggles this in
+the dashboard."
   :type 'boolean
   :group 'agent-monitor)
 
-(defcustom agent-monitor-dashboard-stale-after 1800
+(defcustom agent-monitor-dashboard-stale-after nil
   "Seconds of IDLE after which a session collapses into a summary line.
-nil keeps every session visible.  `i' toggles showing them."
+nil, the default, keeps every session visible.  `i' toggles showing
+the collapsed sessions."
   :type '(choice (integer :tag "Seconds") (const :tag "Never" nil))
   :group 'agent-monitor)
 
@@ -259,18 +261,6 @@ In the reply buffer, that is the session whose reply is shown."
         (fill-region (point-min) (point-max)))
       (buffer-string))))
 
-(defun agent-monitor-dashboard--card-format (session)
-  "Return how SESSION's card is drawn: `full', `detail', `busy', or `line'.
-In the compact view, cards that need a look (ASKING, DONE, ERROR) get
-details, BUSY gets its model and what it is doing, and the rest get a
-single line."
-  (let ((status (agent-monitor-session-status session)))
-    (cond
-     ((not agent-monitor-dashboard-compact) 'full)
-     ((member status '("waiting" "done" "error")) 'detail)
-     ((equal status "busy") 'busy)
-     (t 'line))))
-
 (defun agent-monitor-dashboard--stale-p (session)
   "Return non-nil if SESSION has been IDLE for too long.
 The limit is `agent-monitor-dashboard-stale-after'.  A session with no
@@ -294,20 +284,37 @@ known start of the state is never stale."
 
 (defun agent-monitor-dashboard--insert-field (label lines width max-lines)
   "Insert LABEL and LINES wrapped to WIDTH, at most MAX-LINES screen lines.
-LINES is a string or a list of strings.  Cut text ends with an ellipsis."
+LINES is a string or a list of strings.  Cut text ends with an ellipsis.
+Only as much text as MAX-LINES can show is wrapped, so a long reply
+costs no more than a short one."
   (let* ((indent (make-string (length label) ?\s))
          (text-width (max 1 (- width (length label) 2)))
-         (source (if (listp lines)
-                     lines
-                   (list (replace-regexp-in-string "[\n\r]+" " " lines))))
+         ;; Each wrapped line holds at most TEXT-WIDTH columns and the
+         ;; space dropped at its end, so this many characters fill more
+         ;; than MAX-LINES + 1 lines, and the lines shown are as if the
+         ;; text were not cut (unless a word is wider than a line).
+         (limit (* (+ max-lines 2) (1+ text-width)))
+         (source (seq-take (if (listp lines)
+                               lines
+                             (list (replace-regexp-in-string "[\n\r]+" " " lines)))
+                           (1+ max-lines)))
+         (cut nil)
          (wrapped (cl-mapcan
                    (lambda (line)
+                     (when (> (length line) limit)
+                       (setq line (substring line 0 limit)
+                             cut t))
                      (split-string (agent-monitor-dashboard--wrap-text line text-width)
                                    "\n" t))
                    source))
          (shown (seq-take wrapped max-lines)))
-    (when (and shown (> (length wrapped) max-lines))
-      (setcar (last shown) (concat (car (last shown)) " …")))
+    (when (and shown (or cut (> (length wrapped) max-lines)))
+      ;; Make room for the ellipsis, so the line stays as narrow.
+      (setcar (last shown)
+              (concat (truncate-string-to-width
+                       (car (last shown))
+                       (max 1 (- text-width (string-width " …"))))
+                      " …")))
     (insert (propertize label 'face 'agent-monitor-label) (or (car shown) "") "\n")
     (dolist (line (cdr shown))
       (insert indent line "\n"))))
@@ -322,8 +329,16 @@ LINES is a string or a list of strings.  Cut text ends with an ellipsis."
           ((>= n 1000) (funcall short (/ n 1000.0) "K"))
           (t (number-to-string n)))))
 
-(defun agent-monitor-dashboard--insert-model (model context)
-  "Insert the line with MODEL and CONTEXT (tokens), if either is known."
+(defun agent-monitor-dashboard--fit-path (path columns)
+  "Return PATH cut at its start to COLUMNS, keeping its end (the project)."
+  (if (<= (string-width path) columns)
+      path
+    (concat "…" (reverse (truncate-string-to-width (reverse path)
+                                                   (max 0 (1- columns)))))))
+
+(defun agent-monitor-dashboard--insert-model (model context &optional columns)
+  "Insert the line with MODEL and CONTEXT (tokens), if either is known.
+With COLUMNS, the line is cut to that many columns."
   (let ((parts (delq nil
                      (list (unless (string-empty-p model)
                              (concat (propertize "Model: " 'face 'agent-monitor-label)
@@ -333,13 +348,22 @@ LINES is a string or a list of strings.  Cut text ends with an ellipsis."
                                      (agent-monitor-dashboard--tokens-string
                                       context)))))))
     (when parts
-      (insert (mapconcat #'identity parts "  ") "\n"))))
+      (let ((line (mapconcat #'identity parts "  ")))
+        (insert (if columns
+                    (truncate-string-to-width line (max 1 columns) nil nil "…")
+                  line)
+                "\n")))))
 
 (defun agent-monitor-dashboard--render-session (session width)
   "Render SESSION as a card into the current buffer.
-WIDTH is the available window width.  The card's shape follows
-`agent-monitor-dashboard--card-format'."
-  (let* ((shape (agent-monitor-dashboard--card-format session))
+WIDTH is the available window width.  Every card shows the same
+fields; with `agent-monitor-dashboard-compact' each takes one line,
+cut to fit, and otherwise the prompt, what the agent is doing, and
+its reply take a few lines each."
+  (let* ((compact agent-monitor-dashboard-compact)
+         ;; Like the wrapped fields, cut lines keep 2 columns free, so
+         ;; they do not reach the window's edge.
+         (columns (max 1 (- width 2)))
          (status (agent-monitor-session-status session))
          (has-buffer (agent-monitor-session-vterm-buffer session))
          (status-face (if has-buffer
@@ -354,43 +378,40 @@ WIDTH is the available window width.  The card's shape follows
          (reply (agent-monitor-session-last-reply session))
          (start (point)))
     ;; Line 1: [STATUS PROGRESS% ELAPSED] type: title
-    (insert (agent-monitor-dashboard--label-string
-             status (agent-monitor-session-state-since session) status-face
-             (agent-monitor-session-progress session))
-            " "
-            (propertize (or (agent-monitor-session-type session) "") 'face 'agent-monitor-label)
-            ": "
-            (propertize (if (string-empty-p title)
-                            (or (agent-monitor-session-name session) "")
-                          title)
-                        'face 'agent-monitor-session-name)
+    (let ((label (agent-monitor-dashboard--label-string
+                  status (agent-monitor-session-state-since session) status-face
+                  (agent-monitor-session-progress session)))
+          (type (or (agent-monitor-session-type session) ""))
+          (name (if (string-empty-p title)
+                    (or (agent-monitor-session-name session) "")
+                  title)))
+      (insert label
+              " "
+              (propertize type 'face 'agent-monitor-label)
+              ": "
+              (propertize (if compact
+                              (truncate-string-to-width
+                               name
+                               (max 1 (- columns (string-width label)
+                                         (string-width type) 3))
+                               nil nil "…")
+                            name)
+                          'face 'agent-monitor-session-name)
+              "\n"))
+    (insert (propertize "Path: " 'face 'agent-monitor-label)
+            (if compact (agent-monitor-dashboard--fit-path cwd (max 1 (- columns 6))) cwd)
             "\n")
-    (pcase shape
-      ('full
-       (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
-       (agent-monitor-dashboard--insert-model model context)
-       (agent-monitor-dashboard--insert-field
-        "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width 3)
-       (when (and activity (not (string-empty-p activity)))
-         (agent-monitor-dashboard--insert-field "Now: " activity width 2))
-       (when (and reply (equal status "done"))
-         (agent-monitor-dashboard--insert-field
-          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
-      ('detail
-       (insert (propertize "Path: " 'face 'agent-monitor-label) cwd "\n")
-       (agent-monitor-dashboard--insert-model model context)
-       (unless (string-empty-p prompt)
-         (agent-monitor-dashboard--insert-field "Prompt: " prompt width 1))
-       (when (and activity (not (string-empty-p activity))
-                  (member status '("waiting" "error")))
-         (agent-monitor-dashboard--insert-field "Now: " activity width 2))
-       (when (and reply (equal status "done"))
-         (agent-monitor-dashboard--insert-field
-          "Reply: " (agent-monitor-dashboard--reply-lines reply) width 3)))
-      ('busy
-       (agent-monitor-dashboard--insert-model model context)
-       (when (and activity (not (string-empty-p activity)))
-         (agent-monitor-dashboard--insert-field "Now: " activity width 1))))
+    (agent-monitor-dashboard--insert-model model context (and compact columns))
+    (agent-monitor-dashboard--insert-field
+     "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width (if compact 1 3))
+    (when (and activity (not (string-empty-p activity)))
+      (agent-monitor-dashboard--insert-field "Now: " activity width (if compact 1 2)))
+    ;; While the agent works or asks, the reply on record is from the
+    ;; previous turn.  IDLE shows it too: ghostel turns DONE into IDLE
+    ;; once the buffer is seen.
+    (when (and reply (member status '("done" "idle")))
+      (agent-monitor-dashboard--insert-field
+       "Reply: " (agent-monitor-dashboard--reply-lines reply) width (if compact 1 3)))
     ;; Subagents reported as OSC 7501 child records
     (dolist (child (agent-monitor-session-children session))
       (let* ((child-status (agent-monitor-data-osc-status (plist-get child :state)))
@@ -446,16 +467,13 @@ ROWS defaults to `agent-monitor-dashboard--keybinding-hint'."
              (shown (if agent-monitor-dashboard--show-stale
                         sessions
                       (cl-remove-if #'agent-monitor-dashboard--stale-p sessions)))
-             (prev-format nil))
+             (first t))
         (dolist (session shown)
-          ;; One-line cards in a row need no rule between them.
-          (let ((shape (agent-monitor-dashboard--card-format session)))
-            (when (and prev-format
-                       (not (and (eq shape 'line) (eq prev-format 'line))))
-              (insert (propertize (make-string sep-width ?─)
-                                  'face 'agent-monitor-separator)
-                      "\n"))
-            (setq prev-format shape))
+          (unless first
+            (insert (propertize (make-string sep-width ?─)
+                                'face 'agent-monitor-separator)
+                    "\n"))
+          (setq first nil)
           ;; A single malformed session (e.g. a provider surfacing an
           ;; unexpected value from its data source) must not blank out
           ;; the entire dashboard for every other session.
@@ -508,10 +526,19 @@ ROWS defaults to `agent-monitor-dashboard--keybinding-hint'."
         (count-done (cl-count-if
                      (lambda (s) (equal (agent-monitor-session-status s) "done"))
                      sessions))
-        (count-total (length sessions)))
+        (count-total (length sessions))
+        ;; A count that is not zero has the color of its cards.
+        (count-text (lambda (n name face)
+                      (let ((text (format "%d %s" n name)))
+                        (if (> n 0) (propertize text 'face face) text)))))
     (setq header-line-format
-          (let* ((counts (format " AI Sessions: %d total | %d busy | %d idle | %d done"
-                                 count-total count-busy count-idle count-done))
+          (let* ((counts (concat
+                          (format " AI Sessions: %d total | " count-total)
+                          (funcall count-text count-busy "busy" 'agent-monitor-status-busy)
+                          " | "
+                          (funcall count-text count-idle "idle" 'agent-monitor-status-idle)
+                          " | "
+                          (funcall count-text count-done "done" 'agent-monitor-status-done)))
                  (base (if (> count-asking 0)
                            (format "%s | %s" counts
                                    (propertize (format "%d ASKING" count-asking)
