@@ -354,8 +354,13 @@ costs no more than a short one."
   "Return PATH cut at its start to COLUMNS, keeping its end (the project)."
   (if (<= (string-width path) columns)
       path
-    (concat "…" (reverse (truncate-string-to-width (reverse path)
-                                                   (max 0 (1- columns)))))))
+    ;; "…" takes 2 columns where ambiguous-width characters are wide
+    ;; (e.g. the Japanese language environment).
+    (let ((ellipsis "…"))
+      (concat ellipsis
+              (reverse (truncate-string-to-width
+                        (reverse path)
+                        (max 0 (- columns (string-width ellipsis)))))))))
 
 (defun agent-monitor-dashboard--insert-model (model context &optional columns)
   "Insert the line with MODEL and CONTEXT (tokens), if either is known.
