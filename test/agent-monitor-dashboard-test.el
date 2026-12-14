@@ -281,6 +281,22 @@
   (should (equal (agent-monitor-dashboard--tokens-string 950) "950"))
   (should (equal (agent-monitor-dashboard--tokens-string 1250000) "1.2M")))
 
+(ert-deftest agent-monitor-dashboard-test-context-face ()
+  (should (eq (agent-monitor-dashboard--context-face 199999) 'agent-monitor-context-low))
+  (should (eq (agent-monitor-dashboard--context-face 200000) 'agent-monitor-context-mid))
+  (should (eq (agent-monitor-dashboard--context-face 299999) 'agent-monitor-context-mid))
+  (should (eq (agent-monitor-dashboard--context-face 300000) 'agent-monitor-context-high)))
+
+(ert-deftest agent-monitor-dashboard-test-context-colored-when-cut ()
+  ;; The token count keeps its face in a line cut to the window width.
+  (with-temp-buffer
+    (agent-monitor-dashboard--insert-model "claude-opus-5-5" 250000 36)
+    (goto-char (point-min))
+    (should (search-forward "Context: " nil t))
+    (should (looking-at "2.*…$"))
+    (should (eq (get-text-property (point) 'face)
+                'agent-monitor-context-mid))))
+
 (ert-deftest agent-monitor-dashboard-test-claude-reply-behind-large-entry ()
   ;; Claude writes a large attachment entry right after the final reply; the
   ;; title sits after it, inside the first tail window.

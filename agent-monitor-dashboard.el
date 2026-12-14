@@ -107,6 +107,21 @@ the collapsed sessions."
   "Face for separators between sessions."
   :group 'agent-monitor)
 
+(defface agent-monitor-context-low
+  '((t :foreground "DodgerBlue"))
+  "Face for a context under 200K tokens."
+  :group 'agent-monitor)
+
+(defface agent-monitor-context-mid
+  '((t :foreground "dark goldenrod"))
+  "Face for a context of 200K to under 300K tokens."
+  :group 'agent-monitor)
+
+(defface agent-monitor-context-high
+  '((t :foreground "dark red"))
+  "Face for a context of 300K tokens or more."
+  :group 'agent-monitor)
+
 (defface agent-monitor-help-key
   '((t :inherit agent-monitor-label :weight bold))
   "Face for key names in the keybinding hint line."
@@ -329,6 +344,12 @@ costs no more than a short one."
           ((>= n 1000) (funcall short (/ n 1000.0) "K"))
           (t (number-to-string n)))))
 
+(defun agent-monitor-dashboard--context-face (n)
+  "Return the face for a context of N tokens."
+  (cond ((>= n 300000) 'agent-monitor-context-high)
+        ((>= n 200000) 'agent-monitor-context-mid)
+        (t 'agent-monitor-context-low)))
+
 (defun agent-monitor-dashboard--fit-path (path columns)
   "Return PATH cut at its start to COLUMNS, keeping its end (the project)."
   (if (<= (string-width path) columns)
@@ -345,8 +366,11 @@ With COLUMNS, the line is cut to that many columns."
                                      model))
                            (when context
                              (concat (propertize "Context: " 'face 'agent-monitor-label)
-                                     (agent-monitor-dashboard--tokens-string
-                                      context)))))))
+                                     (propertize
+                                      (agent-monitor-dashboard--tokens-string
+                                       context)
+                                      'face (agent-monitor-dashboard--context-face
+                                             context))))))))
     (when parts
       (let ((line (mapconcat #'identity parts "  ")))
         (insert (if columns
