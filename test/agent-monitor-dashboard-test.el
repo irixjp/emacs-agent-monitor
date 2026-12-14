@@ -285,6 +285,31 @@ Window change functions do not run in batch mode."
        (run-hook-with-args 'window-selection-change-functions w1))
      (should (eq (agent-monitor-data-last-window vt) w1)))))
 
+(ert-deftest agent-monitor-dashboard-test-record-skips-minibuffer-preview ()
+  ;; `consult-buffer' previews the buffer in the selected window while
+  ;; the minibuffer is active.  Batch mode has no active minibuffer, so
+  ;; `active-minibuffer-window' is stubbed.
+  (agent-monitor-dashboard-test--with-buffers
+   (agent-monitor-dashboard-test--with-windows (w1 w2 _w3)
+     (agent-monitor-data--track-windows vt)
+     (agent-monitor-dashboard-test--show w2 vt)
+     (set-window-buffer w2 other)
+     (should (eq (agent-monitor-data-last-window vt) w2))
+     (cl-letf (((symbol-function 'active-minibuffer-window)
+                (lambda () (minibuffer-window))))
+       (agent-monitor-dashboard-test--show w1 vt)
+       (should (eq (agent-monitor-data-last-window vt) w2))
+       ;; The preview ends; another buffer was picked.
+       (set-window-buffer w1 dash))
+     (should (eq (agent-monitor-data-last-window vt) w2))
+     ;; Picking the previewed buffer: W1 shows it and is selected on
+     ;; leaving the minibuffer.
+     (set-window-buffer w1 vt)
+     (select-window w1)
+     (with-current-buffer vt
+       (run-hook-with-args 'window-selection-change-functions w1))
+     (should (eq (agent-monitor-data-last-window vt) w1)))))
+
 (ert-deftest agent-monitor-dashboard-test-track-windows-is-buffer-local ()
   (agent-monitor-dashboard-test--with-buffers
    (agent-monitor-dashboard-test--with-windows (_w1 w2 _w3)

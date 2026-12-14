@@ -187,8 +187,14 @@ left out."
 (defun agent-monitor-data--on-window-buffer (window)
   "Remember WINDOW if it shows the current buffer.
 Run buffer-locally from `window-buffer-change-functions', which also
-calls it for windows the buffer was just removed from; skip those."
-  (when (eq (window-buffer window) (current-buffer))
+calls it for windows the buffer was just removed from; skip those.
+Skip it too while the minibuffer is active: there the buffer is only
+previewed (as `consult-buffer' does), and the window goes back to its
+buffer unless the user picks this one.  When they do, the window is
+selected on leaving the minibuffer, and
+`agent-monitor-data--on-window-selection' remembers it."
+  (when (and (eq (window-buffer window) (current-buffer))
+             (not (active-minibuffer-window)))
     (setq agent-monitor-data--last-window window)))
 
 (defun agent-monitor-data--on-window-selection (window)
