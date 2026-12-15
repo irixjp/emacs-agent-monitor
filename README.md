@@ -60,6 +60,7 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `RET` | Jump to the terminal buffer               |
 | `o`   | Open terminal buffer in another window    |
 | `d`   | Open dired in the session's directory     |
+| `G`   | Open `magit-status` in the session's directory |
 | `D`   | Show session detail (recent prompts, etc) |
 | `g`   | Refresh dashboard                         |
 | `n`   | Next session                              |
@@ -129,8 +130,8 @@ In that buffer, listed at its top, `s` writes a prompt to the same agent,
 as in the dashboard, and the reply buffer is killed, going back to the
 dashboard, once it is sent; `P` shows the reply before, and `N` the one after, each
 under the prompt it answered (the header says how many turns back);
-`o` opens the agent's terminal buffer in another window and `d` opens dired
-in its directory, as in the dashboard.
+`o` opens the agent's terminal buffer in another window, `d` opens dired
+in its directory, and `G` opens `magit-status` there, as in the dashboard.
 For Claude, a question asked with AskUserQuestion counts as a reply
 too: the text written right before it (or, without one, the questions)
 shows as a reply, and the answers as the next prompt, one

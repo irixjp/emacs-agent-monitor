@@ -582,7 +582,7 @@ once BODY reads it through (funcall SENT)."
                   :type "claude" :cwd "/tmp/w" :status "done"
                   :last-prompt "聞いた" :last-reply reply))))
       (should (string-prefix-p
-               "s:Send  P/N:Older/Newer  o:Other Win  d:Dired  g:Refresh  q:Back\n" text))
+               "s:Send  P/N:Older/Newer  o:Other Win  d:Dired  G:Magit  g:Refresh  q:Back\n" text))
       (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n\n## 結論" text))
       (should (string-suffix-p (concat reply "\n") text))
       (should-not (string-match-p "previous turn" text)))
@@ -784,6 +784,51 @@ once BODY reads it through (funcall SENT)."
               (kill-buffer "*agent-monitor-reply*"))))
       (mapc #'kill-buffer (dired-buffers-for-dir dir))
       (kill-buffer vt)
+      (delete-directory dir t))))
+
+;; `G' runs `magit-status' as if typed in the session's directory, in
+;; the dashboard and in the reply buffer.  magit is replaced by a stub.
+(ert-deftest agent-monitor-dashboard-test-open-magit ()
+  (let* ((dir (make-temp-file "am-magit" t))
+         (sub (expand-file-name "sub" dir))
+         (session (make-agent-monitor-session :type "agy" :cwd sub :status "done"))
+         (agent-monitor-dashboard--sessions (list session))
+         (calls nil))
+    (make-directory sub)
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-monitor-dashboard--session-at-point)
+                   (lambda () session))
+                  ((symbol-function 'require)
+                   (let ((orig (symbol-function 'require)))
+                     (lambda (feature &rest args)
+                       (if (eq feature 'magit) 'magit (apply orig feature args)))))
+                  ((symbol-function 'magit-status)
+                   (lambda (&optional directory _cache)
+                     (interactive)
+                     (push (list directory default-directory
+                                 (called-interactively-p 'any))
+                           calls))))
+          (with-temp-buffer
+            (agent-monitor-dashboard-mode)
+            (should (eq (key-binding (kbd "G")) #'agent-monitor-open-magit))
+            (agent-monitor-open-magit))
+          (should (equal (car calls)
+                         (list nil (file-name-as-directory sub) t)))
+          (save-window-excursion
+            (agent-monitor-show-reply)
+            (with-current-buffer "*agent-monitor-reply*"
+              (unwind-protect
+                  (progn
+                    (should (eq (key-binding (kbd "G")) #'agent-monitor-open-magit))
+                    (agent-monitor-open-magit))
+                (kill-buffer "*agent-monitor-reply*"))))
+          (should (= (length calls) 2))
+          (should (equal (car calls)
+                         (list nil (file-name-as-directory sub) t)))
+          ;; A missing directory does not call magit.
+          (setf (agent-monitor-session-cwd session) (expand-file-name "gone" dir))
+          (agent-monitor-open-magit)
+          (should (= (length calls) 2)))
       (delete-directory dir t))))
 
 (ert-deftest agent-monitor-dashboard-test-reply-without-history ()

@@ -11,6 +11,7 @@
 (defvar agent-monitor-refresh-interval)
 (declare-function agent-monitor-resume "agent-monitor-resume")
 (declare-function gfm-view-mode "markdown-mode")
+(declare-function magit-status "magit-status")
 (defvar markdown-mode-hook)
 (defvar gfm-mode-hook)
 (defvar gfm-view-mode-hook)
@@ -131,7 +132,7 @@ the collapsed sessions."
   '((("RET" . "Open") ("o" . "Other Win") ("d" . "Dired") ("D" . "Detail"))
     (("g" . "Refresh") ("n/p" . "Next/Prev") ("q" . "Quit"))
     (("i" . "Quiet idle") ("v" . "Compact/Full") ("R" . "Resume"))
-    (("s" . "Send") ("r" . "Reply")))
+    (("s" . "Send") ("r" . "Reply") ("G" . "Magit")))
   "Rows of (KEY . DESCRIPTION) shown as a hint below the header line.
 Each inner list is rendered on its own line, since agent-monitor is meant
 to be used in narrow windows.")
@@ -1116,7 +1117,7 @@ its session up again by terminal buffer and agent type."
 
 (defconst agent-monitor-dashboard--reply-keybinding-hint
   '((("s" . "Send") ("P/N" . "Older/Newer") ("o" . "Other Win") ("d" . "Dired")
-     ("g" . "Refresh") ("q" . "Back")))
+     ("G" . "Magit") ("g" . "Refresh") ("q" . "Back")))
   "Rows of (KEY . DESCRIPTION) shown at the top of the reply buffer.")
 
 (defun agent-monitor-dashboard--keep-faces (start end)
@@ -1349,6 +1350,7 @@ dashboard."
     (define-key map (kbd "N") #'agent-monitor-reply-newer)
     (define-key map (kbd "o") #'agent-monitor-goto-buffer-other-window)
     (define-key map (kbd "d") #'agent-monitor-open-dired)
+    (define-key map (kbd "G") #'agent-monitor-open-magit)
     (define-key map (kbd "q") #'agent-monitor-reply-quit)
     map)
   "Keymap for `agent-monitor-reply-keys-mode'.")
@@ -1374,6 +1376,25 @@ The reply shows as the agent wrote it, Markdown markup included.")
         (if (and dir (file-directory-p dir))
             (dired dir)
           (message "Directory not found: %s" dir))))))
+
+(defun agent-monitor-open-magit ()
+  "Show `magit-status' for the working directory of the session at point.
+It runs as if \\[magit-status] were typed in that directory, so a
+directory below the top of a repository shows that repository, and a
+prefix argument works as in `magit-status'."
+  (interactive)
+  (let ((session (agent-monitor-dashboard--session-at-point)))
+    (if (not session)
+        (message "No session at point")
+      (let ((dir (agent-monitor-session-cwd session)))
+        (cond
+         ((not (and dir (file-directory-p dir)))
+          (message "Directory not found: %s" dir))
+         ((not (require 'magit nil t))
+          (message "magit is not installed"))
+         (t
+          (let ((default-directory (file-name-as-directory dir)))
+            (call-interactively #'magit-status))))))))
 
 (defun agent-monitor-show-detail ()
   "Show detailed transcript for the session at point."
@@ -1432,6 +1453,7 @@ The reply shows as the agent wrote it, Markdown markup included.")
     (define-key map (kbd "RET") #'agent-monitor-goto-buffer)
     (define-key map (kbd "o") #'agent-monitor-goto-buffer-other-window)
     (define-key map (kbd "d") #'agent-monitor-open-dired)
+    (define-key map (kbd "G") #'agent-monitor-open-magit)
     (define-key map (kbd "D") #'agent-monitor-show-detail)
     (define-key map (kbd "g") #'agent-monitor-dashboard-revert)
     (define-key map (kbd "n") #'agent-monitor-next-session)
