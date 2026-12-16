@@ -7,6 +7,7 @@
 
 (require 'cl-lib)
 (require 'agent-monitor-data)
+(require 'agent-monitor-notify)
 
 (defvar agent-monitor-refresh-interval)
 (declare-function agent-monitor-resume "agent-monitor-resume")
@@ -123,6 +124,11 @@ the collapsed sessions."
   "Face for a context of 300K tokens or more."
   :group 'agent-monitor)
 
+(defface agent-monitor-unread
+  '((t :inherit warning :weight bold))
+  "Face for the mark of a session that entered its state unseen."
+  :group 'agent-monitor)
+
 (defface agent-monitor-help-key
   '((t :inherit agent-monitor-label :weight bold))
   "Face for key names in the keybinding hint line."
@@ -132,7 +138,7 @@ the collapsed sessions."
   '((("RET" . "Open") ("o" . "Other Win") ("d" . "Dired") ("D" . "Detail"))
     (("g" . "Refresh") ("n/p" . "Next/Prev") ("q" . "Quit"))
     (("i" . "Quiet idle") ("v" . "Compact/Full") ("R" . "Resume"))
-    (("s" . "Send") ("r" . "Reply") ("G" . "Magit")))
+    (("s" . "Send") ("r" . "Reply") ("G" . "Magit") ("C-c C-c" . "Stop")))
   "Rows of (KEY . DESCRIPTION) shown as a hint below the header line.
 Each inner list is rendered on its own line, since agent-monitor is meant
 to be used in narrow windows.")
@@ -174,17 +180,23 @@ to be used in narrow windows.")
    ((equal status "error") 'agent-monitor-status-error)
    (t 'default)))
 
-(defun agent-monitor-dashboard--status-sort-priority (status)
+(defun agent-monitor-dashboard--status-sort-priority (status &optional unread)
   "Return the display sort priority for STATUS.
-Lower values are shown first: ASKING, DONE, IDLE, then BUSY/RUNNING,
-with any other status shown last."
+Lower values are shown first: ASKING, then any other session entered
+unseen (UNREAD non-nil), then DONE, IDLE, BUSY/RUNNING, and any other
+status last."
   (cond
    ((equal status "waiting") 0)
-   ((equal status "done") 1)
-   ((equal status "idle") 2)
-   ((equal status "busy") 3)
-   ((equal status "running") 3)
-   (t 4)))
+   (unread 1)
+   ((equal status "done") 2)
+   ((equal status "idle") 3)
+   ((equal status "busy") 4)
+   ((equal status "running") 4)
+   (t 5)))
+
+(defun agent-monitor-dashboard--unread-p (session)
+  "Return non-nil if SESSION's agent entered its state unseen."
+  (agent-monitor-notify-unread-p (agent-monitor-session-vterm-buffer session)))
 
 (defun agent-monitor-dashboard--format-elapsed (since)
   "Return elapsed time from SINCE as M:SS or H:MM:SS, or nil."
@@ -242,17 +254,19 @@ nothing modifies nothing."
               (setq pos (point)))))))))
 
 (defun agent-monitor-dashboard--sort-sessions (sessions)
-  "Return SESSIONS ordered ASKING, DONE, IDLE, BUSY, then everything else.
+  "Return SESSIONS ordered ASKING, unread, DONE, IDLE, BUSY, then the rest.
 Sessions with the same status keep their relative order."
   (let ((indexed (let ((i -1))
-                   (mapcar (lambda (s) (cons (cl-incf i) s)) sessions))))
+                   (mapcar (lambda (s) (cons (cl-incf i) s)) sessions)))
+        (priority (lambda (s)
+                    (agent-monitor-dashboard--status-sort-priority
+                     (agent-monitor-session-status s)
+                     (agent-monitor-dashboard--unread-p s)))))
     (mapcar #'cdr
             (sort indexed
                   (lambda (a b)
-                    (let ((pa (agent-monitor-dashboard--status-sort-priority
-                               (agent-monitor-session-status (cdr a))))
-                          (pb (agent-monitor-dashboard--status-sort-priority
-                               (agent-monitor-session-status (cdr b)))))
+                    (let ((pa (funcall priority (cdr a)))
+                          (pb (funcall priority (cdr b))))
                       (if (= pa pb)
                           (< (car a) (car b))
                         (< pa pb))))))))
@@ -407,22 +421,26 @@ its reply take a few lines each."
          (activity (agent-monitor-session-activity session))
          (reply (agent-monitor-session-last-reply session))
          (start (point)))
-    ;; Line 1: [STATUS PROGRESS% ELAPSED] type: title
-    (let ((label (agent-monitor-dashboard--label-string
+    ;; Line 1: [● ][STATUS PROGRESS% ELAPSED] type: title
+    (let ((mark (if (agent-monitor-dashboard--unread-p session)
+                    (propertize "● " 'face 'agent-monitor-unread)
+                  ""))
+          (label (agent-monitor-dashboard--label-string
                   status (agent-monitor-session-state-since session) status-face
                   (agent-monitor-session-progress session)))
           (type (or (agent-monitor-session-type session) ""))
           (name (if (string-empty-p title)
                     (or (agent-monitor-session-name session) "")
                   title)))
-      (insert label
+      (insert mark
+              label
               " "
               (propertize type 'face 'agent-monitor-label)
               ": "
               (propertize (if compact
                               (truncate-string-to-width
                                name
-                               (max 1 (- columns (string-width label)
+                               (max 1 (- columns (string-width mark) (string-width label)
                                          (string-width type) 3))
                                nil nil "…")
                             name)
@@ -606,7 +624,8 @@ current window width when it changes."
 ;;; --- OSC 7501 driven redraw ---
 
 (defun agent-monitor-dashboard--on-osc-change (buffer)
-  "Schedule one redraw for a reported status change in terminal BUFFER."
+  "Schedule one redraw for a reported status change in terminal BUFFER.
+Also run when BUFFER's unread mark changes."
   (when (get-buffer "*agent-monitor*")
     (unless (cl-some (lambda (s) (eq (agent-monitor-session-vterm-buffer s) buffer))
                      agent-monitor-dashboard--sessions)
@@ -719,7 +738,8 @@ its hook record is the only way to follow it within a turn."
           (run-with-timer agent-monitor-dashboard-tick-interval
                           agent-monitor-dashboard-tick-interval
                           #'agent-monitor-dashboard--tick)))
-  (add-hook 'agent-monitor-osc-change-functions #'agent-monitor-dashboard--on-osc-change))
+  (add-hook 'agent-monitor-osc-change-functions #'agent-monitor-dashboard--on-osc-change)
+  (add-hook 'agent-monitor-notify-change-functions #'agent-monitor-dashboard--on-osc-change))
 
 (defun agent-monitor-dashboard--stop-timer ()
   "Stop the refresh, tick, and pending OSC redraw timers."
@@ -730,7 +750,8 @@ its hook record is the only way to follow it within a turn."
     (when (timerp (symbol-value sym))
       (cancel-timer (symbol-value sym)))
     (set sym nil))
-  (remove-hook 'agent-monitor-osc-change-functions #'agent-monitor-dashboard--on-osc-change))
+  (remove-hook 'agent-monitor-osc-change-functions #'agent-monitor-dashboard--on-osc-change)
+  (remove-hook 'agent-monitor-notify-change-functions #'agent-monitor-dashboard--on-osc-change))
 
 (defun agent-monitor-goto-buffer ()
   "Switch to the terminal buffer for the session at point."
@@ -796,7 +817,7 @@ killed after sending, going back to the dashboard; nil otherwise.")
 (defun agent-monitor-dashboard--prompt-header ()
   "Return the header line of the current prompt buffer."
   (let ((session agent-monitor-dashboard--prompt-session))
-    (format "To %s %s [%s]  C-c C-c: send  C-c C-k: cancel"
+    (format "To %s %s [%s]  C-c C-c: send  C-c C-k: cancel  M-p/M-n: history"
             (agent-monitor-session-type session)
             (abbreviate-file-name (or (agent-monitor-session-cwd session) "?"))
             (agent-monitor-dashboard--status-text
@@ -829,12 +850,168 @@ reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
   (agent-monitor-dashboard--open-prompt
    (agent-monitor-dashboard--session-at-point)))
 
+;;; --- Prompt history ---
+
+(defcustom agent-monitor-dashboard-prompt-history-file
+  (expand-file-name "agent-monitor-prompt-history.eld" user-emacs-directory)
+  "File that keeps the prompts sent from the prompt buffer, or nil for none.
+One history, newest first, is shared by all sessions and kept across
+restarts.  \\<agent-monitor-prompt-mode-map>\\[agent-monitor-prompt-history-previous] \
+and \\[agent-monitor-prompt-history-next] go through it."
+  :type '(choice (file :tag "File") (const :tag "Keep none" nil))
+  :group 'agent-monitor)
+
+(defcustom agent-monitor-dashboard-prompt-history-length 100
+  "Number of prompts kept in `agent-monitor-dashboard-prompt-history-file'."
+  :type 'integer
+  :group 'agent-monitor)
+
+(defvar-local agent-monitor-dashboard--prompt-history-items nil
+  "Saved prompts, newest first, as read when going back began.")
+
+(defvar-local agent-monitor-dashboard--prompt-history-index nil
+  "Index in `agent-monitor-dashboard--prompt-history-items' shown, or nil.
+nil while the buffer holds the user's own draft.")
+
+(defvar-local agent-monitor-dashboard--prompt-draft nil
+  "The draft the buffer held when going back through the history began.")
+
+(defun agent-monitor-dashboard--prompt-history-read ()
+  "Return the saved prompts, newest first."
+  (let ((file agent-monitor-dashboard-prompt-history-file))
+    (when (and file (file-readable-p file))
+      (condition-case err
+          (with-temp-buffer
+            (let ((coding-system-for-read 'utf-8-unix))
+              (insert-file-contents file))
+            (goto-char (point-min))
+            (let ((data (ignore-error end-of-file (read (current-buffer)))))
+              (and (listp data) (cl-remove-if-not #'stringp data))))
+        (error
+         (message "agent-monitor: cannot read %s: %s" file (error-message-string err))
+         nil)))))
+
+(defun agent-monitor-dashboard--prompt-history-add (text)
+  "Save TEXT as the newest prompt, dropping its older copies.
+The file is read again first, so prompts another Emacs saved stay."
+  (let ((file agent-monitor-dashboard-prompt-history-file))
+    (when file
+      (let ((history (cons text (delete text (agent-monitor-dashboard--prompt-history-read))))
+            (coding-system-for-write 'utf-8-unix)
+            (print-length nil)
+            (print-level nil))
+        (let ((max (max 1 agent-monitor-dashboard-prompt-history-length)))
+          (when (> (length history) max)
+            (setq history (cl-subseq history 0 max))))
+        (condition-case err
+            (progn
+              (make-directory (file-name-directory (expand-file-name file)) t)
+              (with-file-modes #o600
+                (with-temp-file file
+                  (insert ";; agent-monitor prompt history, newest first"
+                          "  -*- coding: utf-8-unix -*-\n")
+                  (prin1 history (current-buffer))
+                  (insert "\n"))))
+          (error
+           (message "agent-monitor: cannot save the prompt to %s: %s"
+                    file (error-message-string err))))))))
+
+(defun agent-monitor-dashboard--prompt-replace (text)
+  "Replace the prompt buffer's text with TEXT, point at its end."
+  (erase-buffer)
+  (insert text))
+
+(defun agent-monitor-prompt-history-previous ()
+  "Replace the prompt with the saved prompt before the one shown.
+The first time, that is the newest one, and the draft is kept for
+\\<agent-monitor-prompt-mode-map>\\[agent-monitor-prompt-history-next] to bring back."
+  (interactive)
+  (unless agent-monitor-dashboard--prompt-history-index
+    (setq agent-monitor-dashboard--prompt-history-items
+          (agent-monitor-dashboard--prompt-history-read)
+          agent-monitor-dashboard--prompt-draft (buffer-string)))
+  (let ((items agent-monitor-dashboard--prompt-history-items)
+        (next (if agent-monitor-dashboard--prompt-history-index
+                  (1+ agent-monitor-dashboard--prompt-history-index)
+                0)))
+    (if (>= next (length items))
+        (message (if items "No older prompt" "No saved prompt"))
+      (setq agent-monitor-dashboard--prompt-history-index next)
+      (agent-monitor-dashboard--prompt-replace (nth next items)))))
+
+(defun agent-monitor-prompt-history-next ()
+  "Replace the prompt with the saved prompt after the one shown.
+Past the newest one, the draft comes back."
+  (interactive)
+  (let ((index agent-monitor-dashboard--prompt-history-index))
+    (cond
+     ((null index) (message "No newer prompt"))
+     ((= index 0)
+      (setq agent-monitor-dashboard--prompt-history-index nil)
+      (agent-monitor-dashboard--prompt-replace (or agent-monitor-dashboard--prompt-draft "")))
+     (t
+      (setq agent-monitor-dashboard--prompt-history-index (1- index))
+      (agent-monitor-dashboard--prompt-replace
+       (nth (1- index) agent-monitor-dashboard--prompt-history-items))))))
+
+;;; --- Checking what was sent ---
+
+(defconst agent-monitor-dashboard--submit-timeout 5
+  "Seconds within which an agent sent a prompt should start working.")
+
+(defun agent-monitor-dashboard--watch-submit (buffer)
+  "Say so if the agent in BUFFER does not start working soon.
+Its state must change to anything but idle: ghostel may acknowledge
+DONE as IDLE on the paste itself.  Needs `agent-monitor-osc-mode',
+which runs the watchers."
+  (when agent-monitor-osc-mode
+    (agent-monitor-notify-watch
+     buffer agent-monitor-dashboard--submit-timeout
+     (lambda (state) (and state (not (equal state "idle"))))
+     (lambda (state)
+       (when (eq state 'timeout)
+         (message "%s did not start working within %ds; the prompt may not have been submitted"
+                  (buffer-name buffer) agent-monitor-dashboard--submit-timeout))))))
+
+(defconst agent-monitor-dashboard--interrupt-timeout 3
+  "Seconds within which an interrupted agent should stop.")
+
+(defun agent-monitor-interrupt ()
+  "Press Esc in the terminal of the session at point to stop its agent.
+Only a BUSY or ASKING agent is sent Esc; for an ASKING one, Esc
+declines what it asks.  C-c is never sent: twice at an idle prompt,
+it quits Claude Code."
+  (interactive)
+  (let* ((session (agent-monitor-dashboard--session-at-point))
+         (buf (and session (agent-monitor-session-vterm-buffer session))))
+    (cond
+     ((not session) (message "No session at point"))
+     ((not (buffer-live-p buf)) (message "No terminal buffer linked to this session"))
+     (t
+      (let ((status (agent-monitor-data-current-status session)))
+        (if (not (member status '("busy" "waiting")))
+            (message "Not interrupted: the agent is %s (only BUSY or ASKING)"
+                     (agent-monitor-dashboard--status-text status))
+          (agent-monitor-data-send-escape buf)
+          (message "Sent Esc to %s" (buffer-name buf))
+          (when agent-monitor-osc-mode
+            (agent-monitor-notify-watch
+             buf agent-monitor-dashboard--interrupt-timeout
+             (lambda (state) (not (member state '("working" "blocked"))))
+             (lambda (state)
+               (if (eq state 'timeout)
+                   (message "%s did not stop within %ds"
+                            (buffer-name buf) agent-monitor-dashboard--interrupt-timeout)
+                 (message "%s stopped: %s" (buffer-name buf)
+                          (agent-monitor-dashboard--status-text
+                           (agent-monitor-data-osc-status state)))))))))))))
+
 (defun agent-monitor-prompt-send ()
   "Send the prompt buffer's text to its agent, then close the buffer.
 Only an agent that last reported IDLE or DONE over OSC 7501 takes it;
 otherwise nothing is sent and the text stays.  The text is pasted
 \(bracketed paste), so its newlines stay in the prompt, then Enter is
-sent."
+sent.  The text sent is saved in `agent-monitor-dashboard-prompt-history-file'."
   (interactive)
   (let* ((session (agent-monitor-dashboard--latest-session
                    agent-monitor-dashboard--prompt-session))
@@ -847,6 +1024,8 @@ sent."
       (let ((vt (agent-monitor-session-vterm-buffer session))
             (return agent-monitor-dashboard--prompt-return))
         (agent-monitor-data-send vt text t)
+        (agent-monitor-dashboard--prompt-history-add text)
+        (agent-monitor-dashboard--watch-submit vt)
         (quit-window t)
         (when (and return
                    (window-live-p (car return))
@@ -863,6 +1042,8 @@ sent."
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c C-c") #'agent-monitor-prompt-send)
     (define-key map (kbd "C-c C-k") #'agent-monitor-prompt-cancel)
+    (define-key map (kbd "M-p") #'agent-monitor-prompt-history-previous)
+    (define-key map (kbd "M-n") #'agent-monitor-prompt-history-next)
     map)
   "Keymap for `agent-monitor-prompt-mode'.")
 
@@ -1463,6 +1644,7 @@ prefix argument works as in `magit-status'."
     (define-key map (kbd "R") #'agent-monitor-resume)
     (define-key map (kbd "s") #'agent-monitor-send-prompt)
     (define-key map (kbd "r") #'agent-monitor-show-reply)
+    (define-key map (kbd "C-c C-c") #'agent-monitor-interrupt)
     (define-key map (kbd "q") #'quit-window)
     map)
   "Keymap for `agent-monitor-dashboard-mode'.")

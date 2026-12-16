@@ -18,6 +18,7 @@
 ;;; Code:
 
 (require 'agent-monitor-data)
+(require 'agent-monitor-notify)
 (require 'agent-monitor-claude)
 (require 'agent-monitor-codex)
 (require 'agent-monitor-agy)

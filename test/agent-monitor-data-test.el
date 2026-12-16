@@ -459,5 +459,46 @@ ANSWERS is an alist of (QUESTION-SYMBOL . ANSWER)."
                        (make-agent-monitor-session :type "agy"))))
       (delete-directory dir t))))
 
+(ert-deftest agent-monitor-data-test-send-vterm ()
+  (let ((buf (generate-new-buffer "vt-send"))
+        (agent-monitor-data-send-enter-delay 0.2)
+        log timers)
+    (unwind-protect
+        (cl-letf (((symbol-function 'vterm-send-string)
+                   (lambda (s &optional paste) (push (list :text s paste) log)))
+                  ((symbol-function 'vterm-send-return)
+                   (lambda () (push (list :return (current-buffer)) log)))
+                  ((symbol-function 'vterm-send-key)
+                   (lambda (key &rest _) (push (list :key key (current-buffer)) log)))
+                  ((symbol-function 'run-at-time)
+                   (lambda (delay _repeat fn &rest args) (push (list delay fn args) timers))))
+          ;; A paste has its ESC replaced; Enter waits for the delay.
+          (agent-monitor-data-send buf "a\e[201~b\nc" t)
+          (should (equal log '((:text "a␛[201~b\nc" t))))
+          (should (equal (car (car timers)) 0.2))
+          (apply (nth 1 (car timers)) (nth 2 (car timers)))
+          (should (equal (car log) (list :return buf)))
+          ;; Typed text (a resume command) is left as it is, Enter at once.
+          (setq log nil timers nil)
+          (agent-monitor-data-send buf "claude --resume x")
+          (should (equal (reverse log) `((:text "claude --resume x" nil) (:return ,buf))))
+          (should-not timers)
+          ;; 0: Enter at once after a paste too.
+          (setq log nil)
+          (let ((agent-monitor-data-send-enter-delay 0))
+            (agent-monitor-data-send buf "x" t))
+          (should (equal (reverse log) `((:text "x" t) (:return ,buf))))
+          (should-not timers)
+          ;; Esc.
+          (agent-monitor-data-send-escape buf)
+          (should (equal (car log) (list :key "<escape>" buf)))
+          ;; The buffer is gone before Enter: nothing is typed.
+          (setq log nil)
+          (agent-monitor-data-send buf "y" t)
+          (kill-buffer buf)
+          (apply (nth 1 (car timers)) (nth 2 (car timers)))
+          (should-not (assq :return log)))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'agent-monitor-data-test)
 ;;; agent-monitor-data-test.el ends here

@@ -27,6 +27,7 @@
 (declare-function agent-monitor-codex-history "agent-monitor-codex")
 (declare-function vterm-send-string "vterm")
 (declare-function vterm-send-return "vterm")
+(declare-function vterm-send-key "vterm")
 (declare-function ghostel-send-string "ghostel")
 (declare-function ghostel-paste-string "ghostel")
 (declare-function ghostel-send-key "ghostel")
@@ -104,17 +105,49 @@ its process is an event pipe."
           (puthash pid buf table))))
     table))
 
+(defcustom agent-monitor-data-send-enter-delay 0.2
+  "Seconds between a pasted prompt and the Enter that submits it.
+An agent may leave a paste unsent when Enter arrives with its end.
+0 sends Enter at once."
+  :type 'number
+  :group 'agent-monitor)
+
+(defun agent-monitor-data--paste-safe (text)
+  "Return TEXT with each ESC replaced by ␛ (U+241B).
+An ESC [ 2 0 1 ~ in the text would end a bracketed paste early, and
+the rest would be typed as keys."
+  (replace-regexp-in-string "\e" "␛" text t t))
+
+(defun agent-monitor-data--send-return (buffer)
+  "Type Enter into terminal BUFFER, if it is still live."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (if (derived-mode-p 'ghostel-mode)
+          (ghostel-send-key "return")
+        (vterm-send-return)))))
+
 (defun agent-monitor-data-send (buffer text &optional paste)
   "Type TEXT and then Enter into terminal BUFFER.
 With PASTE non-nil TEXT is sent as a bracketed paste, so its newlines
-do not submit it.  BUFFER is a vterm or ghostel buffer."
+do not submit it, and Enter follows `agent-monitor-data-send-enter-delay'
+seconds later.  BUFFER is a vterm or ghostel buffer."
+  (let ((text (if paste (agent-monitor-data--paste-safe text) text)))
+    (with-current-buffer buffer
+      (cond
+       ((not (derived-mode-p 'ghostel-mode)) (vterm-send-string text paste))
+       (paste (ghostel-paste-string text))
+       (t (ghostel-send-string text)))))
+  (if (and paste (> agent-monitor-data-send-enter-delay 0))
+      (run-at-time agent-monitor-data-send-enter-delay nil
+                   #'agent-monitor-data--send-return buffer)
+    (agent-monitor-data--send-return buffer)))
+
+(defun agent-monitor-data-send-escape (buffer)
+  "Press Esc in terminal BUFFER."
   (with-current-buffer buffer
     (if (derived-mode-p 'ghostel-mode)
-        (progn
-          (if paste (ghostel-paste-string text) (ghostel-send-string text))
-          (ghostel-send-key "return"))
-      (vterm-send-string text paste)
-      (vterm-send-return))))
+        (ghostel-send-key "escape")
+      (vterm-send-key "<escape>"))))
 
 (defun agent-monitor-data--agent-type (args)
   "Return the session type of a process whose command line is ARGS, or nil.

@@ -471,15 +471,20 @@ Window change functions do not run in batch mode."
   "Run BODY with VARS (SESSION SENT) bound, in a dashboard over a vterm VT.
 SESSION is a Claude session in VT; SENT collects what is sent to a
 vterm as (BUFFER TEXT PASTE), with TEXT :return for Enter, oldest first
-once BODY reads it through (funcall SENT)."
+once BODY reads it through (funcall SENT).  Enter follows the paste at
+once, and the prompt history is kept in HISTORY-FILE, a temporary file."
   (declare (indent 1))
   `(agent-monitor-dashboard-test--with-buffers
     (let* ((,(nth 0 vars) (make-agent-monitor-session
                            :type "claude" :cwd "/tmp" :status "done"
                            :vterm-buffer vt :last-reply "answer"))
            (agent-monitor-dashboard--sessions (list ,(nth 0 vars)))
+           (history-file (make-temp-file "am-prompt-history" nil ".eld"))
+           (agent-monitor-dashboard-prompt-history-file history-file)
+           (agent-monitor-data-send-enter-delay 0)
            (log nil)
            (,(nth 1 vars) (lambda () (reverse log))))
+      (ignore history-file)
       (save-window-excursion
         (delete-other-windows)
         (switch-to-buffer dash)
@@ -490,6 +495,7 @@ once BODY reads it through (funcall SENT)."
                   ((symbol-function 'vterm-send-return)
                    (lambda () (push (list (current-buffer) :return nil) log))))
           (unwind-protect (progn ,@body)
+            (delete-file history-file)
             (dolist (b (buffer-list))
               (when (string-prefix-p "*agent-monitor-prompt" (buffer-name b))
                 (kill-buffer b)))))))))
@@ -565,6 +571,194 @@ once BODY reads it through (funcall SENT)."
     (should (equal (agent-monitor-dashboard--prompt-refusal
                     (make-agent-monitor-session :type "claude" :vterm-buffer buf))
                    "No terminal buffer linked to this session"))))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-history ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--report vt "idle")
+    (dolist (text '("first" "second\nline" "first"))
+      (agent-monitor-send-prompt)
+      (insert text)
+      (agent-monitor-prompt-send))
+    ;; Newest first, one copy of each.
+    (should (equal (agent-monitor-dashboard--prompt-history-read) '("first" "second\nline")))
+    ;; A prompt refused is not saved.
+    (agent-monitor-dashboard-test--report vt "working")
+    (agent-monitor-send-prompt)
+    (insert "draft")
+    (agent-monitor-prompt-send)
+    (should (equal (agent-monitor-dashboard--prompt-history-read) '("first" "second\nline")))
+    ;; M-p goes back, M-n forward, and past the newest the draft returns.
+    (should (eq (key-binding (kbd "M-p")) #'agent-monitor-prompt-history-previous))
+    (should (eq (key-binding (kbd "M-n")) #'agent-monitor-prompt-history-next))
+    (should (string-match-p "M-p/M-n: history" (agent-monitor-dashboard--prompt-header)))
+    (agent-monitor-prompt-history-previous)
+    (should (equal (buffer-string) "first"))
+    (agent-monitor-prompt-history-previous)
+    (should (equal (buffer-string) "second\nline"))
+    (should (= (point) (point-max)))
+    (agent-monitor-prompt-history-previous)
+    (should (equal (buffer-string) "second\nline"))
+    (agent-monitor-prompt-history-next)
+    (should (equal (buffer-string) "first"))
+    (agent-monitor-prompt-history-next)
+    (should (equal (buffer-string) "draft"))
+    (agent-monitor-prompt-history-next)
+    (should (equal (buffer-string) "draft"))
+    ;; A prompt brought back is edited and sent like any other.
+    (agent-monitor-prompt-history-previous)
+    (agent-monitor-prompt-history-previous)
+    (insert " again")
+    (agent-monitor-dashboard-test--report vt "done")
+    (agent-monitor-prompt-send)
+    (should (equal (car (last (funcall sent) 2)) (list vt "second\nline again" t)))
+    (should (equal (agent-monitor-dashboard--prompt-history-read)
+                   '("second\nline again" "first" "second\nline")))))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-history-file ()
+  (let* ((dir (make-temp-file "am-prompt-history" t))
+         (file (expand-file-name "sub/history.eld" dir))
+         (agent-monitor-dashboard-prompt-history-file file)
+         (agent-monitor-dashboard-prompt-history-length 3))
+    (unwind-protect
+        (progn
+          (should-not (agent-monitor-dashboard--prompt-history-read))
+          ;; The directory is made; only the owner reads the file.
+          (agent-monitor-dashboard--prompt-history-add "一行目\n二行目")
+          (should (equal (agent-monitor-dashboard--prompt-history-read) '("一行目\n二行目")))
+          (should (= (logand (file-modes file) #o077) 0))
+          ;; What another Emacs saved meanwhile is kept.
+          (let ((coding-system-for-write 'utf-8-unix))
+            (with-temp-file file (prin1 '("other" "一行目\n二行目") (current-buffer))))
+          (agent-monitor-dashboard--prompt-history-add "a")
+          (agent-monitor-dashboard--prompt-history-add "b")
+          ;; Cut to the length.
+          (should (equal (agent-monitor-dashboard--prompt-history-read) '("b" "a" "other")))
+          ;; A file that is not a history reads as empty.
+          (with-temp-file file (insert "(unbalanced"))
+          (let ((inhibit-message t))
+            (should-not (agent-monitor-dashboard--prompt-history-read)))
+          ;; nil keeps none.
+          (let ((agent-monitor-dashboard-prompt-history-file nil))
+            (agent-monitor-dashboard--prompt-history-add "c")
+            (should-not (agent-monitor-dashboard--prompt-history-read))
+            (with-temp-buffer
+              (agent-monitor-prompt-mode)
+              (insert "mine")
+              (let ((inhibit-message t))
+                (agent-monitor-prompt-history-previous))
+              (should (equal (buffer-string) "mine")))))
+      (delete-directory dir t))))
+
+(defun agent-monitor-dashboard-test--report-change (buf state)
+  "Make BUF's Claude report STATE and run the change functions, as a report does."
+  (agent-monitor-dashboard-test--report buf state)
+  (run-hook-with-args 'agent-monitor-osc-change-functions buf))
+
+(defmacro agent-monitor-dashboard-test--with-messages (&rest body)
+  "Run BODY with MESSAGES collecting the messages shown, newest first."
+  `(let ((messages nil)
+         (agent-monitor-osc-mode t)
+         (agent-monitor-notify-function nil))
+     (cl-letf (((symbol-function 'message)
+                (lambda (fmt &rest args)
+                  (when fmt (push (apply #'format fmt args) messages)))))
+       ,@body)))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-submit-checked ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--with-messages
+     (agent-monitor-dashboard-test--report-change vt "done")
+     (agent-monitor-send-prompt)
+     (insert "go")
+     (agent-monitor-prompt-send)
+     (should (= (length (buffer-local-value 'agent-monitor-notify--watchers vt)) 1))
+     ;; ghostel may acknowledge DONE as IDLE on the paste: not enough.
+     (agent-monitor-dashboard-test--report-change vt "idle")
+     (should (= (length (buffer-local-value 'agent-monitor-notify--watchers vt)) 1))
+     ;; Working: taken, nothing said.
+     (agent-monitor-dashboard-test--report-change vt "working")
+     (should-not (buffer-local-value 'agent-monitor-notify--watchers vt))
+     (should-not (cl-some (lambda (m) (string-match-p "did not start" m)) messages))
+     ;; No change in time: said so.
+     (agent-monitor-dashboard-test--report-change vt "done")
+     (agent-monitor-send-prompt)
+     (insert "again")
+     (agent-monitor-prompt-send)
+     (with-current-buffer vt
+       (agent-monitor-notify--watch-timeout vt (car agent-monitor-notify--watchers)))
+     (should (string-match-p "\\*vt-test\\* did not start working within 5s" (car messages)))
+     ;; Without the mode no change is seen, so nothing is watched.
+     (let ((agent-monitor-osc-mode nil))
+       (agent-monitor-send-prompt)
+       (insert "third")
+       (agent-monitor-prompt-send)
+       (should-not (buffer-local-value 'agent-monitor-notify--watchers vt))))))
+
+(ert-deftest agent-monitor-dashboard-test-interrupt ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--with-messages
+     (let (keys)
+       (cl-letf (((symbol-function 'vterm-send-key)
+                  (lambda (key &rest _) (push (list (current-buffer) key) keys))))
+         ;; Only a BUSY or ASKING agent is sent Esc.
+         (dolist (state '("idle" "done" "error" nil))
+           (agent-monitor-dashboard-test--report-change vt state)
+           (agent-monitor-interrupt)
+           (should-not keys))
+         (should (equal (car messages)
+                        "Not interrupted: the agent is RUNNING (only BUSY or ASKING)"))
+         ;; BUSY: Esc, then the agent stopping is reported.
+         (agent-monitor-dashboard-test--report-change vt "working")
+         (agent-monitor-interrupt)
+         (should (equal keys (list (list vt "<escape>"))))
+         (agent-monitor-dashboard-test--report-change vt "idle")
+         (should (equal (car messages) "*vt-test* stopped: IDLE"))
+         ;; ASKING that does not end: said so.
+         (agent-monitor-dashboard-test--report-change vt "blocked")
+         (agent-monitor-interrupt)
+         (should (= (length keys) 2))
+         (with-current-buffer vt
+           (agent-monitor-notify--watch-timeout vt (car agent-monitor-notify--watchers)))
+         (should (equal (car messages) "*vt-test* did not stop within 3s"))))
+     ;; C-c C-c in the dashboard; the reply buffer keeps C-c C-c for
+     ;; the prompt it opens.
+     (should (eq (lookup-key agent-monitor-dashboard-mode-map (kbd "C-c C-c"))
+                 #'agent-monitor-interrupt))
+     (should-not (functionp (lookup-key agent-monitor-reply-keys-mode-map (kbd "C-c C-c")))))))
+
+(ert-deftest agent-monitor-dashboard-test-unread-first-and-marked ()
+  (let ((bufs (list (generate-new-buffer "u-read") (generate-new-buffer "u-error")
+                    (generate-new-buffer "u-asking"))))
+    (unwind-protect
+        (let ((done-read (make-agent-monitor-session
+                          :type "claude" :pid 1 :status "done" :cwd "/tmp"
+                          :vterm-buffer (nth 0 bufs) :title "read"))
+              (error-unread (make-agent-monitor-session
+                             :type "claude" :pid 2 :status "error" :cwd "/tmp"
+                             :vterm-buffer (nth 1 bufs)
+                             :title (concat "failed " (make-string 200 ?x))))
+              (asking (make-agent-monitor-session
+                       :type "claude" :pid 3 :status "waiting" :cwd "/tmp"
+                       :vterm-buffer (nth 2 bufs) :title "asks")))
+          (dolist (b (cdr bufs))
+            (with-current-buffer b (setq agent-monitor-notify--unread t)))
+          ;; ASKING first, then the unread, then by state.
+          (should (equal (agent-monitor-dashboard--sort-sessions
+                          (list done-read error-unread asking))
+                         (list asking error-unread done-read)))
+          (with-temp-buffer
+            (agent-monitor-dashboard-mode)
+            (let ((agent-monitor-dashboard-compact t))
+              (agent-monitor-dashboard--render (list error-unread done-read)))
+            (goto-char (point-min))
+            (should (re-search-forward "^● \\[ERROR\\] claude: failed x" nil t))
+            (should (eq (get-text-property (match-beginning 0) 'face) 'agent-monitor-unread))
+            ;; The mark counts in the width the title is cut to.
+            (should (<= (string-width (buffer-substring (line-beginning-position)
+                                                        (line-end-position)))
+                        (- (window-width) 2)))
+            (should (re-search-forward "^\\[DONE\\] claude: read$" nil t))))
+      (mapc #'kill-buffer bufs))))
 
 ;;; --- Reply buffer ---
 

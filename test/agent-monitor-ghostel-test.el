@@ -180,7 +180,8 @@
 
 (ert-deftest agent-monitor-ghostel-test-send ()
   (agent-monitor-ghostel-test--with-buffer buf
-    (let (sent)
+    (let ((agent-monitor-data-send-enter-delay 0)
+          sent)
       (cl-letf (((symbol-function 'ghostel-paste-string)
                  (lambda (s) (push (list (current-buffer) :paste s) sent)))
                 ((symbol-function 'ghostel-send-string)
@@ -192,6 +193,25 @@
       (should (equal (nreverse sent)
                      `((,buf :paste "a\nb") (,buf :key "return")
                        (,buf :type "claude --resume x") (,buf :key "return")))))))
+
+(ert-deftest agent-monitor-ghostel-test-send-delayed-enter-and-escape ()
+  (agent-monitor-ghostel-test--with-buffer buf
+    (let ((agent-monitor-data-send-enter-delay 0.2)
+          sent timers)
+      (cl-letf (((symbol-function 'ghostel-paste-string)
+                 (lambda (s) (push (list :paste s) sent)))
+                ((symbol-function 'ghostel-send-key)
+                 (lambda (k) (push (list :key k (current-buffer)) sent)))
+                ((symbol-function 'run-at-time)
+                 (lambda (delay _repeat fn &rest args) (push (list delay fn args) timers))))
+        ;; ESC in a paste is replaced; Enter follows later.
+        (agent-monitor-data-send buf "a\e[201~b" t)
+        (should (equal sent '((:paste "a␛[201~b"))))
+        (should (equal (car (car timers)) 0.2))
+        (apply (nth 1 (car timers)) (nth 2 (car timers)))
+        (should (equal (car sent) (list :key "return" buf)))
+        (agent-monitor-data-send-escape buf)
+        (should (equal (car sent) (list :key "escape" buf)))))))
 
 (provide 'agent-monitor-ghostel-test)
 ;;; agent-monitor-ghostel-test.el ends here

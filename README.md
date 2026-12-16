@@ -15,6 +15,8 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 - Show what the agent is doing (`Now:`) and Claude subagents
 - Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
 - Jump to the corresponding terminal buffer with `RET` / `o`
+- A desktop notification and an unread mark (`●`) when an agent asks, finishes, or fails while you are not looking at its buffer
+- Write a prompt in an Emacs buffer and send it (`s`), with a history of the prompts sent (`M-p` / `M-n`); interrupt a working agent (`C-c C-c`)
 - Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is `sqlite3` for Codex and agy, which a collection runs only after their databases change
 
 ## Requirements
@@ -71,6 +73,7 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `R`   | Resume a past session (`agent-monitor-resume`) |
 | `s`   | Write a prompt to the agent, sent with `C-c C-c` (IDLE / DONE only) |
 | `r`   | Show the agent's last reply in full       |
+| `C-c C-c` | Interrupt the agent: press Esc in its terminal (BUSY / ASKING only) |
 
 ### Sending a prompt
 
@@ -89,6 +92,28 @@ the text, so it cannot land in a pending question. Text you left half
 typed in the agent's own input box is not cleared and ends up in front of
 the prompt.
 
+Enter follows the paste 0.2 seconds later
+(`agent-monitor-data-send-enter-delay`), since an agent may leave a paste
+unsent when Enter arrives with its end. An ESC in the text is sent as
+`␛` (U+241B): `ESC [ 2 0 1 ~` would end the paste early and type the
+rest as keys. If the agent does not start working within 5 seconds, the
+echo area says the prompt may not have been submitted; nothing is sent
+again. This check needs `agent-monitor-osc-mode`.
+
+Each prompt sent is saved, newest first, in one history shared by all
+sessions and kept across restarts, in
+`agent-monitor-dashboard-prompt-history-file` (default
+`agent-monitor-prompt-history.eld` in `user-emacs-directory`, readable
+by you only; nil keeps none). It keeps the last 100 prompts
+(`agent-monitor-dashboard-prompt-history-length`); sending a prompt
+again moves it to the top. In the prompt buffer, `M-p` replaces the
+text with the prompt before the one shown, starting from the newest,
+and `M-n` with the one after; past the newest, `M-n` brings back what
+you were writing. A prompt brought back is edited and sent like any
+other. A prompt not sent (the agent was not `IDLE` or `DONE`) is not
+saved. The file is read again before each save, so prompts sent from
+another Emacs stay.
+
 The buffer is in `agent-monitor-prompt-mode`, derived from `text-mode`.
 Add keys through its hook, for example to paste dictated text with
 `M-v`:
@@ -96,6 +121,62 @@ Add keys through its hook, for example to paste dictated text with
 ```emacs-lisp
 (add-hook 'agent-monitor-prompt-mode-hook
           (lambda () (local-set-key (kbd "M-v") #'yank)))
+```
+
+### Interrupting an agent
+
+`C-c C-c` in the dashboard presses Esc in the terminal of the session at
+point, which stops a `BUSY` agent; for an `ASKING` one, it declines the
+permission or question. In other states it sends nothing: C-c is never
+sent, since twice at an idle prompt it quits Claude Code. The echo area
+then says whether the agent stopped within 3 seconds (this needs
+`agent-monitor-osc-mode`). The reply buffer has no such key: there,
+`C-c C-c` belongs to the prompt buffer `s` opens.
+
+### Notifications and unread marks
+
+When an agent starts asking (`ASKING`), finishes a turn (`DONE`), or
+fails (`ERROR`) while you are not looking at its buffer, the buffer is
+marked unread: its card shows `●` before the state
+(`agent-monitor-unread`) and moves up, right after the `ASKING` cards.
+You are looking at a buffer when it is in the selected window of a frame
+that has focus (or whose focus Emacs cannot tell, as on a terminal
+without focus reporting), as ghostel decides it. The mark goes once you
+select a window showing the buffer, press a key in it, or the agent
+reports another state.
+
+If the state still holds 1 second later (`agent-monitor-notify-delay`),
+a notification is sent, so a permission granted on its own right away
+sends none. At most one is sent per buffer every 5 seconds. The title is
+the buffer name; the text is the state and what the agent reports
+(`ASKING (permission): approve Bash: …`). By default it goes through
+osascript on macOS (the first one may ask you to allow notifications
+from Script Editor), D-Bus notifications where Emacs has D-Bus, and the
+echo area otherwise. Choose the states with
+`agent-monitor-notify-states`, and the way with
+`agent-monitor-notify-function` (nil for none):
+
+```emacs-lisp
+;; Notify only when an agent asks
+(setq agent-monitor-notify-states '("blocked"))
+;; Echo area only
+(setq agent-monitor-notify-function #'agent-monitor-notify-message)
+```
+
+Notifications and marks work with the dashboard closed, but need
+`agent-monitor-osc-mode`, which sees the state changes.
+
+ghostel notifies about the same changes itself, through
+`ghostel-status-notify` in `ghostel-program-status-functions` (by default
+with the [alert](https://github.com/jwiegley/alert) package, or in the
+echo area without it). While that function is on the hook,
+agent-monitor sends no notification for ghostel buffers, so a change is
+not announced twice; the marks work all the same. To get agent-monitor's
+notifications instead:
+
+```emacs-lisp
+(with-eval-after-load 'ghostel-status
+  (remove-hook 'ghostel-program-status-functions #'ghostel-status-notify))
 ```
 
 ### Reading a reply in full
@@ -227,7 +308,7 @@ Now: approve Bash: emacs -Q --batch -L . -l ert
 
 | Line | Shown |
 |---|---|
-| status line | always: state, time in it, agent, title |
+| status line | always: `●` when unread (see [Notifications and unread marks](#notifications-and-unread-marks)), state, time in it, agent, title |
 | `Path:` | always; a long path is cut at its start, so the project stays |
 | `Model:` | when the model or the context is known |
 | `Prompt:` | always (`(none)` before the first prompt) |
@@ -293,6 +374,21 @@ shows or hides them.
 ;; Terminal `agent-monitor-resume' starts a session in: vterm or ghostel
 ;; (default: vterm)
 (setq agent-monitor-resume-terminal 'vterm)
+
+;; Seconds between a pasted prompt and the Enter that submits it (default: 0.2)
+(setq agent-monitor-data-send-enter-delay 0.2)
+
+;; File keeping the prompts sent, or nil for none, and how many it keeps
+;; (default: agent-monitor-prompt-history.eld in `user-emacs-directory', 100)
+(setq agent-monitor-dashboard-prompt-history-file
+      (expand-file-name "agent-monitor-prompt-history.eld" user-emacs-directory))
+(setq agent-monitor-dashboard-prompt-history-length 100)
+
+;; States that send a notification, the function sending it (nil for
+;; none), and the seconds a state must hold first
+(setq agent-monitor-notify-states '("blocked" "done" "error"))
+(setq agent-monitor-notify-function #'agent-monitor-notify-default)
+(setq agent-monitor-notify-delay 1.0)
 ```
 
 #### Several accounts
@@ -443,6 +539,8 @@ agent-monitor-data.el       Session struct, finding agents in vterm and
 agent-monitor-osc.el        OSC 7501 (Program Status Protocol): answers the
                             probe in vterm and keeps each buffer's reports;
                             reads ghostel's records
+agent-monitor-notify.el     Unread marks and notifications on changes of
+                            state; waiting for the next change
 agent-monitor-claude.el     Claude: sessions/<pid>.json and the transcript
 agent-monitor-codex.el      Codex: SQLite databases, rollout file, hook record
 agent-monitor-agy.el        agy: conversation_summaries.db and history.jsonl
