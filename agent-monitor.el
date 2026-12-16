@@ -10,8 +10,8 @@
 ;; Provides a dashboard buffer to monitor the AI coding agents (Claude
 ;; Code, Codex, and Antigravity CLI) running in Emacs vterm or ghostel
 ;; buffers.  Shows each session's state, working directory, model, last
-;; prompt, and what it is doing, jumps to its terminal buffer, and resumes
-;; past sessions.
+;; prompt, and what it is doing, jumps to its terminal buffer, resumes past
+;; sessions, and starts new ones.
 ;;
 ;; Usage: M-x agent-monitor
 
@@ -24,6 +24,7 @@
 (require 'agent-monitor-agy)
 (require 'agent-monitor-dashboard)
 (require 'agent-monitor-resume)
+(require 'agent-monitor-launch)
 
 (defgroup agent-monitor nil
   "Dashboard for AI coding agents in vterm and ghostel."

@@ -71,6 +71,7 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `i`   | Show / hide quiet idle sessions (with `agent-monitor-dashboard-stale-after` set) |
 | `v`   | Switch between compact and full cards     |
 | `R`   | Resume a past session (`agent-monitor-resume`) |
+| `x`   | Start a new session: pick a directory and a command (`agent-monitor-launch`) |
 | `s`   | Write a prompt to the agent, sent with `C-c C-c` (IDLE / DONE only) |
 | `r`   | Show the agent's last reply in full       |
 | `C-c C-c` | Interrupt the agent: press Esc in its terminal (BUSY / ASKING only) |
@@ -256,8 +257,9 @@ take exactly two columns; to align them by pixels, use
 `M-x agent-monitor-resume` (or `R` in the dashboard) lists the sessions of the
 last `agent-monitor-resume-days` (30) days from every Claude config dir,
 Codex home, and agy data dir, newest first, and resumes the one you pick in a new terminal in
-another window, in the session's working directory. The terminal is
-vterm, or ghostel with `(setq agent-monitor-resume-terminal 'ghostel)`:
+another window (with ghostel, the window `agent-monitor-resume-display`
+names), in the session's working directory. The terminal is
+ghostel, or vterm with `(setq agent-monitor-resume-terminal 'vterm)`:
 
 ```
 [personal]      claude …opbox/home/src/coding-agent 11/24 14:05  last prompt…
@@ -290,6 +292,62 @@ This types `claude-personal --resume <id>` or `codex-personal resume <id>`
 (`agy --resume <id>` for agy). The default lists `~/.claude`, `~/.codex`,
 and `~/.gemini/antigravity-cli`; if you set the variable, add the agy
 directory yourself. Directories missing from the alist are not listed.
+
+### Starting a new session
+
+`M-x agent-monitor-launch` (or `x` in the dashboard) asks for a directory
+and for a command, then opens a new terminal in that directory and types
+the command into its shell. The terminal is the one
+`agent-monitor-resume-terminal` names (vterm or ghostel).
+With ghostel, `agent-monitor-resume-display` and `agent-monitor-resume-select`
+choose the window (see [The window of a new terminal](#the-window-of-a-new-terminal)).
+
+The directory is read with
+[consult-dir](https://github.com/karthink/consult-dir) when it is
+installed, so its sources (bookmarks, projects, recent directories; see
+`consult-dir-sources`) are offered, and with `read-directory-name`
+otherwise.
+
+The commands come from `agent-monitor-launch-commands`, offered in the
+order given, with the first one selected. Each is typed into the shell,
+so shell aliases work:
+
+```emacs-lisp
+(setq agent-monitor-launch-commands
+      '("claude-redhat-vertex" "claude-personal"
+        "codex-redhat" "codex-personal" "agy"))
+```
+
+When it is nil (the default), the commands of
+`agent-monitor-resume-commands` are offered.
+
+### The window of a new terminal
+
+With ghostel (the default `agent-monitor-resume-terminal`), the
+terminal that `R` and `x` open is shown as `agent-monitor-resume-display`
+says:
+
+| Value | Where |
+|-------|-------|
+| `same-card-window` (default) | The window showing the terminal of the card at point in the dashboard, or of the top card when point is on none. When that terminal is not shown in the selected frame, as `other-window` |
+| `other-window` | Another window |
+| `same-window` | The selected window (the dashboard, when you press `R` or `x` there) |
+| `below`, `right` | A new window below or right of the selected one |
+| `new-tab`, `new-frame` | A new tab or frame |
+
+It can also be a `display-buffer` action:
+
+```emacs-lisp
+(setq agent-monitor-resume-display
+      '((display-buffer-in-side-window) (side . right) (window-width . 0.5)))
+```
+
+Except for `other-window`, this setting takes precedence over
+`display-buffer-alist`. With `agent-monitor-resume-select` nil (the
+default), the window you were in stays selected, so you can go on in
+the dashboard; set it to t to move to the new terminal. It has no
+effect with `same-window`. vterm ignores both settings and always opens
+another window, which it selects.
 
 ### Cards for a small window
 
@@ -367,13 +425,25 @@ shows or hides them.
 ;; for display (default: 400)
 (setq agent-monitor-osc-text-max-length 400)
 
-;; Seconds to wait after opening a terminal before typing the resume
-;; command (default: 1.0)
+;; Seconds to wait after opening a terminal before typing the command
+;; that resumes or starts a session (default: 1.0)
 (setq agent-monitor-resume-send-delay 1.0)
 
-;; Terminal `agent-monitor-resume' starts a session in: vterm or ghostel
-;; (default: vterm)
-(setq agent-monitor-resume-terminal 'vterm)
+;; Terminal `agent-monitor-resume' and `agent-monitor-launch' start a
+;; session in: ghostel or vterm (default: ghostel)
+(setq agent-monitor-resume-terminal 'ghostel)
+
+;; Window of a new ghostel terminal: same-card-window, other-window,
+;; same-window, below, right, new-tab, new-frame, or a display-buffer
+;; action (default: same-card-window)
+(setq agent-monitor-resume-display 'same-card-window)
+
+;; Select the new ghostel terminal's window (default: nil)
+(setq agent-monitor-resume-select nil)
+
+;; Commands `agent-monitor-launch' offers, or nil for those of
+;; `agent-monitor-resume-commands' (default: nil)
+(setq agent-monitor-launch-commands nil)
 
 ;; Seconds between a pasted prompt and the Enter that submits it (default: 0.2)
 (setq agent-monitor-data-send-enter-delay 0.2)
@@ -546,6 +616,7 @@ agent-monitor-codex.el      Codex: SQLite databases, rollout file, hook record
 agent-monitor-agy.el        agy: conversation_summaries.db and history.jsonl
 agent-monitor-dashboard.el  Dashboard UI rendering and keybindings
 agent-monitor-resume.el     Resume past Claude, Codex, and agy sessions
+agent-monitor-launch.el     Start a new session in a chosen directory
 hooks/codex-activity.sh     Codex hook that records what Codex is doing
 ```
 

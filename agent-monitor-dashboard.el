@@ -11,6 +11,7 @@
 
 (defvar agent-monitor-refresh-interval)
 (declare-function agent-monitor-resume "agent-monitor-resume")
+(declare-function agent-monitor-launch "agent-monitor-launch")
 (declare-function gfm-view-mode "markdown-mode")
 (declare-function magit-status "magit-status")
 (defvar markdown-mode-hook)
@@ -1642,6 +1643,7 @@ prefix argument works as in `magit-status'."
     (define-key map (kbd "i") #'agent-monitor-dashboard-toggle-quiet-idle)
     (define-key map (kbd "v") #'agent-monitor-dashboard-toggle-compact)
     (define-key map (kbd "R") #'agent-monitor-resume)
+    (define-key map (kbd "x") #'agent-monitor-launch)
     (define-key map (kbd "s") #'agent-monitor-send-prompt)
     (define-key map (kbd "r") #'agent-monitor-show-reply)
     (define-key map (kbd "C-c C-c") #'agent-monitor-interrupt)

@@ -50,14 +50,52 @@ listed."
   :group 'agent-monitor)
 
 (defcustom agent-monitor-resume-send-delay 1.0
-  "Seconds to wait after opening a terminal before typing the resume command."
+  "Seconds to wait after opening a terminal before typing a command into it.
+Used by `agent-monitor-resume' and `agent-monitor-launch'."
   :type 'number
   :group 'agent-monitor)
 
-(defcustom agent-monitor-resume-terminal 'vterm
-  "Terminal in which `agent-monitor-resume' starts a session."
+(defcustom agent-monitor-resume-terminal 'ghostel
+  "Terminal in which sessions start.
+Used by `agent-monitor-resume' and `agent-monitor-launch'."
   :type '(choice (const :tag "vterm" vterm)
                  (const :tag "ghostel" ghostel))
+  :group 'agent-monitor)
+
+(defcustom agent-monitor-resume-display 'same-card-window
+  "Window in which a new ghostel terminal is shown.
+Used by `agent-monitor-resume' and `agent-monitor-launch' when
+`agent-monitor-resume-terminal' is ghostel; vterm always uses another
+window.  The value is one of:
+
+  `same-card-window'  The window showing the terminal of the dashboard
+                      card at point, or of the top card when point is
+                      on none.  When that terminal is not shown in the
+                      selected frame, as `other-window'.
+  `other-window'      Another window.
+  `same-window'       The selected window.
+  `below', `right'    A window below or right of the selected one.
+  `new-tab'           A new tab.
+  `new-frame'         A new frame.
+
+or a `display-buffer' action such as
+\((display-buffer-in-side-window) (side . right)).  Except for
+`other-window', this takes precedence over `display-buffer-alist'."
+  :type '(choice (const :tag "Window of the card's terminal" same-card-window)
+                 (const :tag "Another window" other-window)
+                 (const :tag "Selected window" same-window)
+                 (const :tag "Below the selected window" below)
+                 (const :tag "Right of the selected window" right)
+                 (const :tag "New tab" new-tab)
+                 (const :tag "New frame" new-frame)
+                 (sexp :tag "display-buffer action"))
+  :group 'agent-monitor)
+
+(defcustom agent-monitor-resume-select nil
+  "When non-nil, select the window of a new ghostel terminal.
+When nil, the window that was selected stays selected.  Has no effect
+when `agent-monitor-resume-display' is `same-window', or with vterm."
+  :type 'boolean
   :group 'agent-monitor)
 
 ;;; --- Candidates ---
@@ -255,17 +293,101 @@ ACCOUNT-WIDTH pads the account column so all candidates line up."
 
 ;;; --- Command ---
 
+(defun agent-monitor-resume--card-window ()
+  "Return the window showing the terminal of a dashboard card, or nil.
+The card is the one at point in the dashboard, or the top one when point
+is on none.  Only windows of the selected frame count."
+  (let ((dashboard (get-buffer "*agent-monitor*")))
+    (when dashboard
+      (with-current-buffer dashboard
+        (let* ((win (get-buffer-window dashboard))
+               (pos (if win (window-point win) (point)))
+               (session
+                (or (get-text-property pos 'agent-monitor-session)
+                    (let ((top (if (get-text-property (point-min) 'agent-monitor-session)
+                                   (point-min)
+                                 (next-single-property-change
+                                  (point-min) 'agent-monitor-session))))
+                      (and top (get-text-property top 'agent-monitor-session)))))
+               (buf (and session (agent-monitor-session-vterm-buffer session))))
+          (and (buffer-live-p buf) (get-buffer-window buf)))))))
+
+(defun agent-monitor-resume--display-action (display)
+  "Return the `display-buffer' action for DISPLAY, or nil for another window.
+DISPLAY is a value of `agent-monitor-resume-display' other than
+`same-card-window'."
+  (pcase display
+    ('same-window '((display-buffer-same-window)))
+    ('below '((display-buffer-in-direction) (direction . below)))
+    ('right '((display-buffer-in-direction) (direction . right)))
+    ('new-tab
+     (unless (fboundp 'display-buffer-in-new-tab)
+       (user-error "This Emacs cannot display a buffer in a new tab"))
+     '((display-buffer-in-new-tab)))
+    ('new-frame '((display-buffer-pop-up-frame)))
+    ((pred consp) display)
+    (_ nil)))
+
+(defun agent-monitor-resume--open-ghostel ()
+  "Open a new ghostel terminal and return its buffer.
+It is shown as `agent-monitor-resume-display' says, and selected only if
+`agent-monitor-resume-select' is non-nil."
+  (require 'ghostel)
+  (let* ((origin (selected-window))
+         (card (and (eq agent-monitor-resume-display 'same-card-window)
+                    (agent-monitor-resume--card-window)))
+         (action (if card
+                     '((display-buffer-same-window))
+                   (agent-monitor-resume--display-action agent-monitor-resume-display)))
+         buf)
+    (cond
+     (card
+      ;; Show it in CARD as if CARD were selected, so the terminal is
+      ;; sized for CARD; `with-selected-window' then selects ORIGIN again.
+      ;; Selecting CARD makes its buffer current, so carry the directory.
+      (let ((dir default-directory)
+            (display-buffer-overriding-action action))
+        (with-selected-window card
+          (let ((default-directory dir))
+            (setq buf (ghostel-create nil action)))))
+      (when agent-monitor-resume-select
+        (select-window card)))
+     (t
+      ;; An action given as is would let `display-buffer-alist' win.
+      (let ((display-buffer-overriding-action
+             (or action display-buffer-overriding-action)))
+        (setq buf (ghostel-create nil (or action t))))
+      (when (and (not agent-monitor-resume-select)
+                 (not (eq agent-monitor-resume-display 'same-window))
+                 (window-live-p origin)
+                 (not (eq origin (selected-window))))
+        (select-frame-set-input-focus (window-frame origin))
+        (select-window origin))))
+    buf))
+
 (defun agent-monitor-resume--open-terminal ()
-  "Open a new terminal in another window and return its buffer.
+  "Open a new terminal and return its buffer.
 The terminal is the one `agent-monitor-resume-terminal' names; it starts
-in `default-directory'."
+in `default-directory'.  ghostel is shown as `agent-monitor-resume-display'
+says; vterm in another window."
   (pcase agent-monitor-resume-terminal
-    ('ghostel
-     (require 'ghostel)
-     (ghostel-create nil t))
+    ('ghostel (agent-monitor-resume--open-ghostel))
     (_
      (require 'vterm)
      (vterm-other-window t))))
+
+(defun agent-monitor-resume--run-in-terminal (dir command)
+  "Open a new terminal in DIR and type COMMAND into its shell.
+The command is typed `agent-monitor-resume-send-delay' seconds later, once
+the shell has started.  Return the terminal buffer."
+  (let ((buf (let ((default-directory (file-name-as-directory dir)))
+               (agent-monitor-resume--open-terminal))))
+    ;; Give the shell time to start so the typed command is not lost.
+    (run-at-time agent-monitor-resume-send-delay nil
+                 (lambda ()
+                   (when (buffer-live-p buf)
+                     (agent-monitor-data-send buf command))))
+    buf))
 
 ;;;###autoload
 (defun agent-monitor-resume ()
@@ -305,14 +427,8 @@ already running in a terminal is shown there instead."
        ((not (file-directory-p cwd))
         (user-error "Directory no longer exists: %s" cwd))
        (t
-        (let* ((command (agent-monitor-resume--command session))
-               (buf (let ((default-directory (file-name-as-directory cwd)))
-                      (agent-monitor-resume--open-terminal))))
-          ;; Give the shell time to start so the typed command is not lost.
-          (run-at-time agent-monitor-resume-send-delay nil
-                       (lambda ()
-                         (when (buffer-live-p buf)
-                           (agent-monitor-data-send buf command))))
+        (let ((command (agent-monitor-resume--command session)))
+          (agent-monitor-resume--run-in-terminal cwd command)
           (message "Resuming: %s" command)))))))
 
 (provide 'agent-monitor-resume)
