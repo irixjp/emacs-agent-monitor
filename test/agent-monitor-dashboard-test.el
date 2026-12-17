@@ -134,7 +134,7 @@
          (text (agent-monitor-dashboard-test--render (list session)))
          (width (window-width))
          (lines (split-string text "\n" t))
-         (card (nthcdr (1+ (length agent-monitor-dashboard--keybinding-hint)) lines)))
+         (card (nthcdr (1+ (length agent-monitor-dashboard-keybinding-hint)) lines)))
     ;; Status line, Path, Model, Prompt, Now, Reply: one line each.
     (should (= (length card) 6))
     (dolist (line card)
@@ -518,8 +518,17 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
     (should (eq major-mode 'agent-monitor-prompt-mode))
     (should (equal (buffer-name) "*agent-monitor-prompt: *vt-test**"))
     (should (= (length (window-list)) 2))
-    (should (string-match-p "To claude /tmp \\[IDLE\\]  C-c C-c: send"
-                            (agent-monitor-dashboard--prompt-header)))
+    ;; Where it sends to on the first line (the tab line), its keys on
+    ;; the second (the header line).
+    (should (equal (agent-monitor-dashboard--prompt-target) " To claude /tmp [IDLE]"))
+    ;; (`format-mode-line' gives "" in batch mode, so the forms are
+    ;; evaluated.)
+    (should (equal (eval (cadr tab-line-format) t) " To claude /tmp [IDLE]"))
+    (let ((keys (eval (cadr header-line-format) t)))
+      (should (equal keys " C-c C-c:Send  C-c C-k:Cancel  M-p/M-n:History  C-c ?:Help"))
+      ;; Keys in bold, as `agent-monitor-help-key'.
+      (should (eq (get-text-property 1 'face keys) 'agent-monitor-help-key))
+      (should (eq (get-text-property 8 'face keys) 'agent-monitor-label)))
     ;; Several lines are pasted as they are, then Enter.
     (insert "first line\nsecond line\n\n")
     (agent-monitor-prompt-send)
@@ -594,7 +603,7 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
     ;; M-p goes back, M-n forward, and past the newest the draft returns.
     (should (eq (key-binding (kbd "M-p")) #'agent-monitor-prompt-history-previous))
     (should (eq (key-binding (kbd "M-n")) #'agent-monitor-prompt-history-next))
-    (should (string-match-p "M-p/M-n: history" (agent-monitor-dashboard--prompt-header)))
+    (should (string-match-p "M-p/M-n:History" (agent-monitor-dashboard--prompt-header)))
     (agent-monitor-prompt-history-previous)
     (should (equal (buffer-string) "first"))
     (agent-monitor-prompt-history-previous)
@@ -724,11 +733,13 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
          (with-current-buffer vt
            (agent-monitor-notify--watch-timeout vt (car agent-monitor-notify--watchers)))
          (should (equal (car messages) "*vt-test* did not stop within 3s"))))
-     ;; C-c C-c in the dashboard; the reply buffer keeps C-c C-c for
-     ;; the prompt it opens.
-     (should (eq (lookup-key agent-monitor-dashboard-mode-map (kbd "C-c C-c"))
-                 #'agent-monitor-interrupt))
-     (should-not (functionp (lookup-key agent-monitor-reply-keys-mode-map (kbd "C-c C-c")))))))
+     ;; C-c C-k in the dashboard, the reply buffer, and the detail
+     ;; buffer; C-c C-c is left to the prompt buffer, which sends.
+     (dolist (map (list agent-monitor-dashboard-mode-map
+                        agent-monitor-reply-keys-mode-map
+                        agent-monitor-detail-mode-map))
+       (should (eq (lookup-key map (kbd "C-c C-k")) #'agent-monitor-interrupt))
+       (should-not (functionp (lookup-key map (kbd "C-c C-c"))))))))
 
 (ert-deftest agent-monitor-dashboard-test-unread-first-and-marked ()
   (let ((bufs (list (generate-new-buffer "u-read") (generate-new-buffer "u-error")
@@ -780,7 +791,9 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                   :type "claude" :cwd "/tmp/w" :status "done"
                   :last-prompt "聞いた" :last-reply reply))))
       (should (string-prefix-p
-               "s:Send  P/N:Older/Newer  o:Other Win  d:Dired  G:Magit  g:Refresh  q:Back\n" text))
+               (concat "s:Send  M-p/M-n:Older/Newer  o:Other Win  d:Dired  G:Magit\n"
+                       "g:Refresh  C-c C-k:Stop  q:Back  ?:Help\n")
+               text))
       (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n\n## 結論" text))
       (should (string-suffix-p (concat reply "\n") text))
       (should-not (string-match-p "previous turn" text)))
@@ -930,11 +943,11 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                                                         (buffer-string))
                                         (string-match-p (concat "^" reply "$")
                                                         (buffer-string))))))
-                      (should (string-match-p "P/N:Older/Newer" (buffer-string)))
+                      (should (string-match-p "M-p/M-n:Older/Newer" (buffer-string)))
                       ;; The newest turn first.
                       (should (funcall shows "依頼C" "答えC"))
                       (should-not (string-match-p "turns? back" (buffer-string)))
-                      ;; `P' goes back, with each reply's prompt.
+                      ;; `M-p' goes back, with each reply's prompt.
                       (agent-monitor-reply-older)
                       (should (funcall shows "依頼B" "答えB"))
                       (should (string-match-p "(1 turn back)" (buffer-string)))
@@ -944,7 +957,7 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                       ;; Nothing older: it stays.
                       (agent-monitor-reply-older)
                       (should (= agent-monitor-dashboard--reply-index 2))
-                      ;; `N' comes forward; `g' goes back to the newest.
+                      ;; `M-n' comes forward; `g' goes back to the newest.
                       (agent-monitor-reply-newer)
                       (should (funcall shows "依頼B" "答えB"))
                       (agent-monitor-reply-refresh)
@@ -1223,6 +1236,109 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                 (should (eql agent-monitor-dashboard--reply-width
                              (agent-monitor-dashboard--reply-fit-width (selected-window))))))
           (kill-buffer))))))
+
+(ert-deftest agent-monitor-dashboard-test-hint-follows-keymap ()
+  ;; The hint shows the keys the keymap has: a key bound elsewhere moves
+  ;; with it, and a command bound to no key is left out.
+  (let ((map (make-sparse-keymap))
+        (row '((agent-monitor-reply-send-prompt . "Send")
+               ((agent-monitor-reply-older agent-monitor-reply-newer) . "Older/Newer")
+               (agent-monitor-open-dired . "Dired"))))
+    (define-key map (kbd "C-c s") #'agent-monitor-reply-send-prompt)
+    (define-key map (kbd "[") #'agent-monitor-reply-older)
+    (define-key map (kbd "]") #'agent-monitor-reply-newer)
+    (should (equal (agent-monitor-dashboard--hint-row-string row map)
+                   "C-c s:Send  [/]:Older/Newer"))
+    ;; A pair is shown only with both keys.
+    (define-key map (kbd "]") nil)
+    (should (equal (agent-monitor-dashboard--hint-row-string row map) "C-c s:Send"))
+    (should-not (agent-monitor-dashboard--hint-row-string
+                 '((agent-monitor-open-dired . "Dired")) map))))
+
+(ert-deftest agent-monitor-dashboard-test-help-key-in-each-buffer ()
+  (dolist (map (list agent-monitor-dashboard-mode-map
+                     agent-monitor-reply-keys-mode-map
+                     agent-monitor-detail-mode-map))
+    (should (eq (lookup-key map (kbd "?")) #'agent-monitor-show-keys)))
+  ;; In the prompt buffer `?' is typed, so help is on C-c ?.
+  (should (eq (lookup-key agent-monitor-prompt-mode-map (kbd "C-c ?"))
+              #'agent-monitor-show-keys))
+  (should-not (lookup-key agent-monitor-prompt-mode-map (kbd "?"))))
+
+(ert-deftest agent-monitor-dashboard-test-show-keys ()
+  ;; The list comes from the buffer's keymap, in its order, with a key
+  ;; bound there by the user too; M- keys are named as such.
+  (let ((agent-monitor-prompt-mode-map (copy-keymap agent-monitor-prompt-mode-map)))
+    (define-key agent-monitor-prompt-mode-map (kbd "C-c C-z") #'ignore)
+    (with-temp-buffer
+      (agent-monitor-prompt-mode)
+      (save-window-excursion (agent-monitor-show-keys))
+      (with-current-buffer "*agent-monitor-keys*"
+        (unwind-protect
+            (let ((text (buffer-string)))
+              (should (string-match-p "^C-c C-c  Send the prompt" text))
+              (should (string-match-p "^M-p      " text))
+              (should (string-match-p "^C-c C-z  " text))
+              (should (< (string-match "^C-c C-c" text) (string-match "^C-c C-k" text)
+                         (string-match "^M-p" text))))
+          (kill-buffer)))))
+  (with-temp-buffer
+    (fundamental-mode)
+    (agent-monitor-dashboard-test--with-messages
+     (agent-monitor-show-keys)
+     (should (equal (car messages) "Not an agent-monitor buffer")))))
+
+(ert-deftest agent-monitor-dashboard-test-reply-reading-keys ()
+  (with-temp-buffer
+    (agent-monitor-reply-mode)
+    (agent-monitor-reply-keys-mode 1)
+    (dolist (binding '(("n" . next-line) ("p" . previous-line)
+                       ("f" . forward-char) ("b" . backward-char)
+                       ("l" . recenter-top-bottom) ("v" . scroll-up-command)
+                       ("V" . scroll-down-command)
+                       ("N" . agent-monitor-reply-next-heading)
+                       ("P" . agent-monitor-reply-previous-heading)
+                       ("M-p" . agent-monitor-reply-older)
+                       ("M-n" . agent-monitor-reply-newer)))
+      (should (eq (key-binding (kbd (car binding))) (cdr binding))))
+    ;; Without markdown-mode there are no headings, and no error.
+    (agent-monitor-dashboard-test--with-messages
+     (agent-monitor-reply-next-heading 1)
+     (agent-monitor-reply-previous-heading 1)
+     (should (equal messages '("No headings: markdown-mode is not available"
+                               "No headings: markdown-mode is not available"))))))
+
+(ert-deftest agent-monitor-dashboard-test-detail-buffer ()
+  (let* ((session (make-agent-monitor-session :type "claude" :cwd "/tmp" :status "idle"))
+         (agent-monitor-dashboard--sessions (list session))
+         (special-q (lookup-key special-mode-map (kbd "q")))
+         (detail "Status reported: no\n"))
+    (cl-letf (((symbol-function 'agent-monitor-data--get-detail)
+               (lambda (_) detail)))
+      (save-window-excursion
+        (with-temp-buffer
+          (insert (propertize "card\n" 'agent-monitor-session session))
+          (goto-char (point-min))
+          (switch-to-buffer (current-buffer))
+          (agent-monitor-show-detail)
+          (unwind-protect
+              (progn
+                (should (eq major-mode 'agent-monitor-detail-mode))
+                ;; The keys of the session act on the session shown.
+                (should (eq (agent-monitor-dashboard--session-at-point) session))
+                (should (string-prefix-p
+                         (concat "s:Send  o:Other Win  d:Dired  G:Magit\n"
+                                 "g:Refresh  C-c C-k:Stop  q:Back  ?:Help\n")
+                         (buffer-string)))
+                (should (string-suffix-p detail (buffer-string)))
+                ;; `g' reads the detail again.
+                (setq detail "Status reported: yes (OSC 7501)\n")
+                (agent-monitor-detail-refresh)
+                (should (string-suffix-p detail (buffer-string)))
+                (should (eq (key-binding (kbd "q")) #'agent-monitor-detail-quit))
+                ;; Other special-mode buffers keep their `q'.
+                (should (eq (lookup-key special-mode-map (kbd "q")) special-q)))
+            (kill-buffer "*agent-monitor-detail*")))))))
 
 (provide 'agent-monitor-dashboard-test)
 ;;; agent-monitor-dashboard-test.el ends here

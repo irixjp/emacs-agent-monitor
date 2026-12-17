@@ -10,9 +10,16 @@
 (require 'agent-monitor-notify)
 
 (defvar agent-monitor-refresh-interval)
+;; Defined below; the keybinding hints look their keys up in them.
+(defvar agent-monitor-dashboard-mode-map)
+(defvar agent-monitor-prompt-mode-map)
+(defvar agent-monitor-reply-keys-mode-map)
+(defvar agent-monitor-detail-mode-map)
 (declare-function agent-monitor-resume "agent-monitor-resume")
 (declare-function agent-monitor-launch "agent-monitor-launch")
 (declare-function gfm-view-mode "markdown-mode")
+(declare-function markdown-next-visible-heading "markdown-mode")
+(declare-function markdown-previous-visible-heading "markdown-mode")
 (declare-function magit-status "magit-status")
 (defvar markdown-mode-hook)
 (defvar gfm-mode-hook)
@@ -145,14 +152,30 @@ the collapsed sessions."
   "Face for key names in the keybinding hint line."
   :group 'agent-monitor)
 
-(defconst agent-monitor-dashboard--keybinding-hint
-  '((("RET" . "Open") ("o" . "Other Win") ("d" . "Dired") ("D" . "Detail"))
-    (("g" . "Refresh") ("n/p" . "Next/Prev") ("q" . "Quit"))
-    (("i" . "Quiet idle") ("v" . "Compact/Full") ("R" . "Resume"))
-    (("s" . "Send") ("r" . "Reply") ("G" . "Magit") ("C-c C-c" . "Stop")))
-  "Rows of (KEY . DESCRIPTION) shown as a hint below the header line.
-Each inner list is rendered on its own line, since agent-monitor is meant
-to be used in narrow windows.")
+(defvar agent-monitor-dashboard-keybinding-hint
+  '(((agent-monitor-goto-buffer . "Open")
+     (agent-monitor-goto-buffer-other-window . "Other Win")
+     (agent-monitor-open-dired . "Dired")
+     (agent-monitor-show-detail . "Detail"))
+    ((agent-monitor-dashboard-revert . "Refresh")
+     ((agent-monitor-next-session agent-monitor-prev-session) . "Next/Prev")
+     (quit-window . "Quit")
+     (agent-monitor-show-keys . "Help"))
+    ((agent-monitor-dashboard-toggle-quiet-idle . "Quiet idle")
+     (agent-monitor-dashboard-toggle-compact . "Compact/Full")
+     (agent-monitor-resume . "Resume")
+     (agent-monitor-launch . "New"))
+    ((agent-monitor-send-prompt . "Send")
+     (agent-monitor-show-reply . "Reply")
+     (agent-monitor-open-magit . "Magit")
+     (agent-monitor-interrupt . "Stop")))
+  "Rows of the keybinding hint shown at the top of the dashboard.
+Each row is a list of (COMMANDS . DESCRIPTION), rendered on its own
+line, since agent-monitor is meant to be used in narrow windows.
+COMMANDS is a command or a list of them; their keys are looked up in
+`agent-monitor-dashboard-mode-map' and joined with \"/\".  An entry
+with a command bound to no key is left out, so the hint follows the
+keymap.")
 
 (defvar agent-monitor-dashboard--sessions nil
   "Current list of sessions displayed in the dashboard.")
@@ -286,11 +309,11 @@ Sessions with the same status keep their relative order."
 
 (defun agent-monitor-dashboard--session-at-point ()
   "Return the session at point, or nil.
-In the reply buffer, that is the session whose reply is shown."
+In the reply or the detail buffer, that is the session shown."
   (or (get-text-property (point) 'agent-monitor-session)
-      (and (bound-and-true-p agent-monitor-dashboard--reply-session)
-           (agent-monitor-dashboard--latest-session
-            agent-monitor-dashboard--reply-session))))
+      (let ((shown (or (bound-and-true-p agent-monitor-dashboard--reply-session)
+                       (bound-and-true-p agent-monitor-dashboard--detail-session))))
+        (and shown (agent-monitor-dashboard--latest-session shown)))))
 
 (defun agent-monitor-dashboard--wrap-text (text width)
   "Wrap TEXT to WIDTH columns, return as a single string with newlines."
@@ -492,18 +515,43 @@ its reply take a few lines each."
     ;; Tag the entire region with the session
     (put-text-property start (point) 'agent-monitor-session session)))
 
-(defun agent-monitor-dashboard--insert-keybinding-hint (sep-width &optional rows)
-  "Insert the keybinding hint lines, underlined by a rule of SEP-WIDTH.
-ROWS defaults to `agent-monitor-dashboard--keybinding-hint'."
-  (dolist (row (or rows agent-monitor-dashboard--keybinding-hint))
-    (insert (propertize
-             (mapconcat (lambda (kv)
-                          (concat (propertize (car kv) 'face 'agent-monitor-help-key)
-                                  ":" (cdr kv)))
-                        row
-                        "  ")
-             'face 'agent-monitor-label)
-            "\n"))
+(defun agent-monitor-dashboard--command-keys (commands map)
+  "Return the keys of COMMANDS in MAP joined with \"/\", or nil.
+COMMANDS is a command or a list of them.  nil when one of them is bound
+to no key in MAP (or its parents)."
+  (let ((keys (mapcar (lambda (command)
+                        (let ((key (where-is-internal command (list map) t)))
+                          (and key (key-description key))))
+                      (if (listp commands) commands (list commands)))))
+    (unless (memq nil keys)
+      (mapconcat #'identity keys "/"))))
+
+(defun agent-monitor-dashboard--hint-row-string (row map)
+  "Return ROW of a keybinding hint as a string, with keys from MAP.
+ROW is a list of (COMMANDS . DESCRIPTION); see
+`agent-monitor-dashboard-keybinding-hint'.  nil when no entry of ROW
+has keys."
+  (let ((items (delq nil
+                     (mapcar (lambda (entry)
+                               (let ((keys (agent-monitor-dashboard--command-keys
+                                            (car entry) map)))
+                                 (and keys
+                                      (concat (propertize keys 'face 'agent-monitor-help-key)
+                                              (propertize (concat ":" (cdr entry))
+                                                          'face 'agent-monitor-label)))))
+                             row))))
+    (and items
+         (mapconcat #'identity items (propertize "  " 'face 'agent-monitor-label)))))
+
+(defun agent-monitor-dashboard--insert-keybinding-hint (sep-width rows map)
+  "Insert the keybinding hint ROWS, with keys from MAP.
+A rule of SEP-WIDTH goes below them.  ROWS is as in
+`agent-monitor-dashboard-keybinding-hint'; a row with no keys is
+left out."
+  (dolist (row rows)
+    (let ((line (agent-monitor-dashboard--hint-row-string row map)))
+      (when line
+        (insert line "\n"))))
   (insert (propertize (make-string sep-width ?─) 'face 'agent-monitor-separator)
           "\n"))
 
@@ -520,7 +568,9 @@ ROWS defaults to `agent-monitor-dashboard--keybinding-hint'."
                                  (cons w (line-number-at-pos (window-start w))))
                                (get-buffer-window-list (current-buffer) nil t))))
     (erase-buffer)
-    (agent-monitor-dashboard--insert-keybinding-hint sep-width)
+    (agent-monitor-dashboard--insert-keybinding-hint
+     sep-width agent-monitor-dashboard-keybinding-hint
+     agent-monitor-dashboard-mode-map)
     (if (null sessions)
         (insert (propertize "No active AI agent sessions found.\n"
                             'face 'agent-monitor-label))
@@ -827,14 +877,32 @@ In other states typed text could land in a pending question.")
 Set when the prompt buffer is opened from the reply buffer, which is
 killed after sending, going back to the dashboard; nil otherwise.")
 
-(defun agent-monitor-dashboard--prompt-header ()
-  "Return the header line of the current prompt buffer."
+(defvar agent-monitor-dashboard-prompt-keybinding-hint
+  '((agent-monitor-prompt-send . "Send")
+    (agent-monitor-prompt-cancel . "Cancel")
+    ((agent-monitor-prompt-history-previous agent-monitor-prompt-history-next)
+     . "History")
+    (agent-monitor-show-keys . "Help"))
+  "Keybinding hint shown in the header line of the prompt buffer.
+A list of (COMMANDS . DESCRIPTION), with keys looked up in
+`agent-monitor-prompt-mode-map'; see
+`agent-monitor-dashboard-keybinding-hint'.")
+
+(defun agent-monitor-dashboard--prompt-target ()
+  "Return the tab line of the current prompt buffer: where it sends to."
   (let ((session agent-monitor-dashboard--prompt-session))
-    (format "To %s %s [%s]  C-c C-c: send  C-c C-k: cancel  M-p/M-n: history"
+    (format " To %s %s [%s]"
             (agent-monitor-session-type session)
             (abbreviate-file-name (or (agent-monitor-session-cwd session) "?"))
             (agent-monitor-dashboard--status-text
              (agent-monitor-data-current-status session)))))
+
+(defun agent-monitor-dashboard--prompt-header ()
+  "Return the header line of the current prompt buffer: its keys."
+  (concat " " (or (agent-monitor-dashboard--hint-row-string
+                   agent-monitor-dashboard-prompt-keybinding-hint
+                   agent-monitor-prompt-mode-map)
+                  "")))
 
 (defun agent-monitor-dashboard--open-prompt (session &optional return)
   "Open the prompt buffer for SESSION below the selected window.
@@ -851,8 +919,7 @@ reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
           (unless (derived-mode-p 'agent-monitor-prompt-mode)
             (agent-monitor-prompt-mode))
           (setq agent-monitor-dashboard--prompt-session session
-                agent-monitor-dashboard--prompt-return return
-                header-line-format '(:eval (agent-monitor-dashboard--prompt-header))))
+                agent-monitor-dashboard--prompt-return return))
         (pop-to-buffer buf '((display-buffer-below-selected)
                              (window-height . 15))))))))
 
@@ -1057,12 +1124,18 @@ sent.  The text sent is saved in `agent-monitor-dashboard-prompt-history-file'."
     (define-key map (kbd "C-c C-k") #'agent-monitor-prompt-cancel)
     (define-key map (kbd "M-p") #'agent-monitor-prompt-history-previous)
     (define-key map (kbd "M-n") #'agent-monitor-prompt-history-next)
+    (define-key map (kbd "C-c ?") #'agent-monitor-show-keys)
     map)
   "Keymap for `agent-monitor-prompt-mode'.")
 
 (define-derived-mode agent-monitor-prompt-mode text-mode "AgentMon-Prompt"
   "Major mode for writing a prompt to an agent.
-\\{agent-monitor-prompt-mode-map}")
+The tab line shows where the prompt goes, and the header line its keys.
+\\{agent-monitor-prompt-mode-map}"
+  (setq tab-line-format '(:eval (agent-monitor-dashboard--prompt-target))
+        header-line-format '(:eval (agent-monitor-dashboard--prompt-header)))
+  ;; The tab line here is a second header line, not a row of tabs.
+  (face-remap-add-relative 'tab-line 'header-line))
 
 ;;; --- Fitting Markdown tables to the window ---
 
@@ -1296,6 +1369,9 @@ blocks are left alone."
 (defvar-local agent-monitor-dashboard--reply-session nil
   "Session whose reply the current reply buffer shows.")
 
+(defvar-local agent-monitor-dashboard--detail-session nil
+  "Session whose detail the current detail buffer shows.")
+
 (defun agent-monitor-dashboard--latest-session (session)
   "Return the dashboard's current session for SESSION's agent, or SESSION.
 A full collection replaces the session objects, so a reply buffer looks
@@ -1309,10 +1385,19 @@ its session up again by terminal buffer and agent type."
        agent-monitor-dashboard--sessions)
       session))
 
-(defconst agent-monitor-dashboard--reply-keybinding-hint
-  '((("s" . "Send") ("P/N" . "Older/Newer") ("o" . "Other Win") ("d" . "Dired")
-     ("G" . "Magit") ("g" . "Refresh") ("q" . "Back")))
-  "Rows of (KEY . DESCRIPTION) shown at the top of the reply buffer.")
+(defvar agent-monitor-dashboard-reply-keybinding-hint
+  '(((agent-monitor-reply-send-prompt . "Send")
+     ((agent-monitor-reply-older agent-monitor-reply-newer) . "Older/Newer")
+     (agent-monitor-goto-buffer-other-window . "Other Win")
+     (agent-monitor-open-dired . "Dired")
+     (agent-monitor-open-magit . "Magit"))
+    ((agent-monitor-reply-refresh . "Refresh")
+     (agent-monitor-interrupt . "Stop")
+     (agent-monitor-reply-quit . "Back")
+     (agent-monitor-show-keys . "Help")))
+  "Rows of the keybinding hint shown at the top of the reply buffer.
+Keys are looked up in `agent-monitor-reply-keys-mode-map'; see
+`agent-monitor-dashboard-keybinding-hint'.")
 
 (defun agent-monitor-dashboard--keep-faces (start end)
   "Also set each `face' between START and END as `font-lock-face'.
@@ -1345,7 +1430,8 @@ window."
          (sep-width (max 1 (min (window-width win) 80)))
          (start (point)))
     (agent-monitor-dashboard--insert-keybinding-hint
-     sep-width agent-monitor-dashboard--reply-keybinding-hint)
+     sep-width agent-monitor-dashboard-reply-keybinding-hint
+     agent-monitor-reply-keys-mode-map)
     (insert (agent-monitor-dashboard--label-string
              status nil (agent-monitor-dashboard--status-face status))
             " "
@@ -1536,16 +1622,44 @@ dashboard."
    (agent-monitor-dashboard--latest-session agent-monitor-dashboard--reply-session)
    (cons (selected-window) (current-buffer))))
 
+(defun agent-monitor-reply-next-heading (&optional arg)
+  "Move to the next heading of the reply; with ARG, the ARGth one.
+Headings are known only when the buffer is in `gfm-view-mode'."
+  (interactive "p")
+  (if (derived-mode-p 'markdown-mode)
+      (markdown-next-visible-heading arg)
+    (message "No headings: markdown-mode is not available")))
+
+(defun agent-monitor-reply-previous-heading (&optional arg)
+  "Move to the previous heading of the reply; with ARG, the ARGth one.
+Headings are known only when the buffer is in `gfm-view-mode'."
+  (interactive "p")
+  (if (derived-mode-p 'markdown-mode)
+      (markdown-previous-visible-heading arg)
+    (message "No headings: markdown-mode is not available")))
+
 (defvar agent-monitor-reply-keys-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "s") #'agent-monitor-reply-send-prompt)
     (define-key map (kbd "g") #'agent-monitor-reply-refresh)
-    (define-key map (kbd "P") #'agent-monitor-reply-older)
-    (define-key map (kbd "N") #'agent-monitor-reply-newer)
+    (define-key map (kbd "M-p") #'agent-monitor-reply-older)
+    (define-key map (kbd "M-n") #'agent-monitor-reply-newer)
     (define-key map (kbd "o") #'agent-monitor-goto-buffer-other-window)
     (define-key map (kbd "d") #'agent-monitor-open-dired)
     (define-key map (kbd "G") #'agent-monitor-open-magit)
+    (define-key map (kbd "C-c C-k") #'agent-monitor-interrupt)
     (define-key map (kbd "q") #'agent-monitor-reply-quit)
+    (define-key map (kbd "?") #'agent-monitor-show-keys)
+    ;; Reading, as in a Markdown file in `view-mode'.
+    (define-key map (kbd "n") #'next-line)
+    (define-key map (kbd "p") #'previous-line)
+    (define-key map (kbd "f") #'forward-char)
+    (define-key map (kbd "b") #'backward-char)
+    (define-key map (kbd "l") #'recenter-top-bottom)
+    (define-key map (kbd "v") #'scroll-up-command)
+    (define-key map (kbd "V") #'scroll-down-command)
+    (define-key map (kbd "N") #'agent-monitor-reply-next-heading)
+    (define-key map (kbd "P") #'agent-monitor-reply-previous-heading)
     map)
   "Keymap for `agent-monitor-reply-keys-mode'.")
 
@@ -1596,16 +1710,67 @@ prefix argument works as in `magit-status'."
   (let ((session (agent-monitor-dashboard--session-at-point)))
     (if (not session)
         (message "No session at point")
-      (let ((detail (agent-monitor-data--get-detail session))
-            (buf (get-buffer-create "*agent-monitor-detail*")))
+      (let ((buf (get-buffer-create "*agent-monitor-detail*")))
         (with-current-buffer buf
-          (let ((inhibit-read-only t))
-            (erase-buffer)
-            (insert detail))
-          (goto-char (point-min))
-          (special-mode)
-          (local-set-key (kbd "q") (lambda () (interactive) (quit-window t))))
+          (agent-monitor-detail-mode)
+          (setq agent-monitor-dashboard--detail-session session)
+          (agent-monitor-dashboard--render-detail))
         (switch-to-buffer buf)))))
+
+(defvar agent-monitor-dashboard-detail-keybinding-hint
+  '(((agent-monitor-send-prompt . "Send")
+     (agent-monitor-goto-buffer-other-window . "Other Win")
+     (agent-monitor-open-dired . "Dired")
+     (agent-monitor-open-magit . "Magit"))
+    ((agent-monitor-detail-refresh . "Refresh")
+     (agent-monitor-interrupt . "Stop")
+     (agent-monitor-detail-quit . "Back")
+     (agent-monitor-show-keys . "Help")))
+  "Rows of the keybinding hint shown at the top of the detail buffer.
+Keys are looked up in `agent-monitor-detail-mode-map'; see
+`agent-monitor-dashboard-keybinding-hint'.")
+
+(defun agent-monitor-dashboard--render-detail ()
+  "Fill the detail buffer with the latest detail of its session."
+  (let ((inhibit-read-only t)
+        (session (agent-monitor-dashboard--latest-session
+                  agent-monitor-dashboard--detail-session))
+        (win (or (get-buffer-window (current-buffer)) (selected-window))))
+    (erase-buffer)
+    (agent-monitor-dashboard--insert-keybinding-hint
+     (max 1 (min (window-width win) 80))
+     agent-monitor-dashboard-detail-keybinding-hint
+     agent-monitor-detail-mode-map)
+    (insert (agent-monitor-data--get-detail session))
+    (goto-char (point-min))))
+
+(defun agent-monitor-detail-refresh ()
+  "Read the session's detail again."
+  (interactive)
+  (agent-monitor-dashboard--render-detail))
+
+(defun agent-monitor-detail-quit ()
+  "Kill the detail buffer and go back to what its window showed before."
+  (interactive)
+  (quit-window t))
+
+(defvar agent-monitor-detail-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "s") #'agent-monitor-send-prompt)
+    (define-key map (kbd "o") #'agent-monitor-goto-buffer-other-window)
+    (define-key map (kbd "d") #'agent-monitor-open-dired)
+    (define-key map (kbd "G") #'agent-monitor-open-magit)
+    (define-key map (kbd "g") #'agent-monitor-detail-refresh)
+    (define-key map (kbd "C-c C-k") #'agent-monitor-interrupt)
+    (define-key map (kbd "q") #'agent-monitor-detail-quit)
+    (define-key map (kbd "?") #'agent-monitor-show-keys)
+    map)
+  "Keymap for `agent-monitor-detail-mode'.")
+
+(define-derived-mode agent-monitor-detail-mode special-mode "AgentMon-Detail"
+  "Major mode for the detail of a session.
+\\{agent-monitor-detail-mode-map}"
+  (buffer-disable-undo))
 
 (defun agent-monitor-next-session ()
   "Move point to the next session."
@@ -1658,10 +1823,80 @@ prefix argument works as in `magit-status'."
     (define-key map (kbd "x") #'agent-monitor-launch)
     (define-key map (kbd "s") #'agent-monitor-send-prompt)
     (define-key map (kbd "r") #'agent-monitor-show-reply)
-    (define-key map (kbd "C-c C-c") #'agent-monitor-interrupt)
+    (define-key map (kbd "C-c C-k") #'agent-monitor-interrupt)
     (define-key map (kbd "q") #'quit-window)
+    (define-key map (kbd "?") #'agent-monitor-show-keys)
     map)
   "Keymap for `agent-monitor-dashboard-mode'.")
+
+;;; --- Key list ---
+
+(defun agent-monitor-dashboard--keymap-bindings (map &optional prefix)
+  "Return the bindings of MAP, not of its parents, as (KEY . COMMAND).
+KEY is a key vector under PREFIX; prefix keys are followed, so a key
+like C-c C-c is one binding.  They come in the order MAP lists them."
+  (let (bindings)
+    (cl-labels ((walk (map prefix)
+                  (map-keymap-internal
+                   (lambda (event def)
+                     (unless (memq event '(remap t))
+                       (let ((key (vconcat prefix (vector event))))
+                         (cond ((keymapp def) (walk def key))
+                               ;; A symbol may name a command not loaded yet.
+                               ((and def (or (symbolp def) (commandp def)))
+                                (push (cons key def) bindings))))))
+                   map)))
+      (walk map prefix))
+    ;; A sparse keymap lists its newest binding first.
+    bindings))
+
+(defun agent-monitor-dashboard--key-name (key)
+  "Return the name of KEY, with ESC followed by a character as M-."
+  (if (and (= (length key) 2) (eq (aref key 0) ?\e) (characterp (aref key 1)))
+      (key-description (vector (event-apply-modifier (aref key 1) 'meta 27 "M-")))
+    (key-description key)))
+
+(defun agent-monitor-dashboard--buffer-keymap ()
+  "Return the agent-monitor keymap of the current buffer, or nil."
+  (cond ((bound-and-true-p agent-monitor-reply-keys-mode)
+         agent-monitor-reply-keys-mode-map)
+        ((derived-mode-p 'agent-monitor-dashboard-mode) agent-monitor-dashboard-mode-map)
+        ((derived-mode-p 'agent-monitor-prompt-mode) agent-monitor-prompt-mode-map)
+        ((derived-mode-p 'agent-monitor-detail-mode) agent-monitor-detail-mode-map)))
+
+(defun agent-monitor-show-keys ()
+  "Show the agent-monitor keys of the current buffer, from its keymap.
+A key you bound in that keymap is listed too.  Keys of the major mode
+it is based on (such as `gfm-view-mode') are not; \\[describe-mode]
+lists every key.  The list's window is selected, so q closes it,
+except from the prompt buffer, where `help-window-select' decides."
+  (interactive)
+  (let ((map (agent-monitor-dashboard--buffer-keymap))
+        (name (buffer-name)))
+    (if (not map)
+        (message "Not an agent-monitor buffer")
+      (let* ((rows (mapcar (lambda (binding)
+                             (cons (agent-monitor-dashboard--key-name (car binding))
+                                   ;; nil for a command not loaded yet, or
+                                   ;; a keyboard macro.
+                                   (let ((doc (ignore-errors
+                                                (documentation (cdr binding)))))
+                                     (if doc
+                                         (car (split-string doc "\n"))
+                                       (format "%s" (cdr binding))))))
+                           (agent-monitor-dashboard--keymap-bindings map)))
+             (width (apply #'max 0 (mapcar (lambda (row) (string-width (car row))) rows)))
+             ;; Select the list, so `q' closes it rather than the buffer
+             ;; below; but not while writing a prompt.
+             (help-window-select (if (derived-mode-p 'agent-monitor-prompt-mode)
+                                     help-window-select
+                                   t)))
+        (with-help-window "*agent-monitor-keys*"
+          (princ (format "Keys of %s:\n\n" name))
+          (dolist (row rows)
+            (princ (concat (truncate-string-to-width (car row) width nil ?\s)
+                           "  " (cdr row) "\n")))
+          (princ "\nOther keys of the buffer: C-h m.\n"))))))
 
 (defun agent-monitor-dashboard-toggle-quiet-idle ()
   "Show or hide sessions that have been IDLE for a long time."

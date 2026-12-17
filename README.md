@@ -16,7 +16,7 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 - Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
 - Jump to the corresponding terminal buffer with `RET` / `o`
 - A desktop notification and an unread mark (`●`) when an agent asks, finishes, or fails while you are not looking at its buffer
-- Write a prompt in an Emacs buffer and send it (`s`), with a history of the prompts sent (`M-p` / `M-n`); interrupt a working agent (`C-c C-c`)
+- Write a prompt in an Emacs buffer and send it (`s`), with a history of the prompts sent (`M-p` / `M-n`); interrupt a working agent (`C-c C-k`)
 - Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is `sqlite3` for Codex and agy, which a collection runs only after their databases change
 
 ## Requirements
@@ -57,6 +57,16 @@ once. A new agent shows as soon as it reports its first status over OSC
 
 ### Keybindings
 
+Each buffer of agent-monitor lists its main keys at its top (in the
+prompt buffer, in its header line), and `?` (`C-c ?` in the prompt
+buffer) lists them all. Similar actions have the same key in every
+buffer: `s` writes a prompt, `o` / `d` / `G` open the terminal, dired,
+and `magit-status`, `g` reads again, `C-c C-k` stops the agent (in the
+prompt buffer, drops the prompt), `M-p` / `M-n` go back and forth in
+a history, and `q` closes.
+
+In the dashboard (`agent-monitor-dashboard-mode-map`):
+
 | Key   | Action                                    |
 |-------|-------------------------------------------|
 | `RET` | Jump to the terminal buffer               |
@@ -74,13 +84,72 @@ once. A new agent shows as soon as it reports its first status over OSC
 | `x`   | Start a new session: pick a directory and a command (`agent-monitor-launch`) |
 | `s`   | Write a prompt to the agent, sent with `C-c C-c` (IDLE / DONE only) |
 | `r`   | Show the agent's last reply in full       |
-| `C-c C-c` | Interrupt the agent: press Esc in its terminal (BUSY / ASKING only) |
+| `C-c C-k` | Interrupt the agent: press Esc in its terminal (BUSY / ASKING only) |
+| `?`   | List the keys                             |
+
+In the reply buffer `r` opens (`agent-monitor-reply-keys-mode-map`):
+
+| Key   | Action                                    |
+|-------|-------------------------------------------|
+| `s`   | Write a prompt to the agent; the reply buffer is killed once it is sent |
+| `M-p` / `M-n` | Show the reply before / after     |
+| `o` / `d` / `G` | As in the dashboard             |
+| `g`   | Read the transcript again and show the newest reply |
+| `C-c C-k` | Interrupt the agent, as in the dashboard |
+| `q`   | Kill the buffer and go back               |
+| `?`   | List the keys                             |
+| `n` / `p` | Next / previous line                  |
+| `f` / `b` | Next / previous character             |
+| `l`   | Recenter (`recenter-top-bottom`)          |
+| `v` / `V` | Scroll a page forward / back          |
+| `N` / `P` | Next / previous heading (with markdown-mode) |
+
+Other keys, such as `TAB` to fold a heading and `SPC` / `DEL` to scroll,
+are those of `gfm-view-mode`.
+
+In the prompt buffer `s` opens (`agent-monitor-prompt-mode-map`):
+
+| Key       | Action                                |
+|-----------|---------------------------------------|
+| `C-c C-c` | Send the prompt                       |
+| `C-c C-k` | Close the buffer, dropping the prompt |
+| `M-p` / `M-n` | Bring back the prompt sent before / after |
+| `C-c ?`   | List the keys                         |
+
+In the detail buffer `D` opens (`agent-monitor-detail-mode-map`): `s`,
+`o`, `d`, `G`, and `C-c C-k` as in the dashboard, `g` to read the
+detail again, `q` to kill the buffer and go back, and `?` to list the
+keys.
+
+#### Changing keys
+
+Bind keys in the keymaps above. The hints at the top of each buffer and
+the list `?` shows look the keys up in the keymap, so they follow:
+
+```emacs-lisp
+(with-eval-after-load 'agent-monitor-dashboard
+  ;; Interrupt with C-c C-c again in the dashboard.
+  (define-key agent-monitor-dashboard-mode-map (kbd "C-c C-k") nil)
+  (define-key agent-monitor-dashboard-mode-map (kbd "C-c C-c") #'agent-monitor-interrupt)
+  ;; Go through past replies with [ and ].
+  (define-key agent-monitor-reply-keys-mode-map (kbd "[") #'agent-monitor-reply-older)
+  (define-key agent-monitor-reply-keys-mode-map (kbd "]") #'agent-monitor-reply-newer))
+```
+
+A key you add shows in the list `?` shows, with the first line of its
+command's documentation. Which commands the hints show, and their
+names, are in `agent-monitor-dashboard-keybinding-hint`,
+`agent-monitor-dashboard-reply-keybinding-hint`,
+`agent-monitor-dashboard-prompt-keybinding-hint`, and
+`agent-monitor-dashboard-detail-keybinding-hint`; a command with no
+key is left out of the hint.
 
 ### Sending a prompt
 
 `s` opens a buffer below the dashboard to write a prompt for the session
-at point. Its header line shows the agent, its directory, and its
-current state. `C-c C-c` sends the text, newlines included, as a paste
+at point. Its first line (the tab line) shows the agent, its directory,
+and its current state, and its second line (the header line) its keys;
+`C-c ?` lists them. `C-c C-c` sends the text, newlines included, as a paste
 followed by Enter, then closes the buffer; `C-c C-k` closes it and drops
 the text. Each session has its own buffer, so a draft stays if you
 leave the buffer without sending (for example with `C-x 0`) and reopen it
@@ -126,13 +195,13 @@ Add keys through its hook, for example to paste dictated text with
 
 ### Interrupting an agent
 
-`C-c C-c` in the dashboard presses Esc in the terminal of the session at
+`C-c C-k` in the dashboard presses Esc in the terminal of the session at
 point, which stops a `BUSY` agent; for an `ASKING` one, it declines the
 permission or question. In other states it sends nothing: C-c is never
 sent, since twice at an idle prompt it quits Claude Code. The echo area
 then says whether the agent stopped within 3 seconds (this needs
-`agent-monitor-osc-mode`). The reply buffer has no such key: there,
-`C-c C-c` belongs to the prompt buffer `s` opens.
+`agent-monitor-osc-mode`). `C-c C-k` does the same in the reply buffer
+and in the detail buffer, for the session they show.
 
 ### Notifications and unread marks
 
@@ -210,7 +279,7 @@ from the previous turn, and the buffer says so.
 
 In that buffer, listed at its top, `s` writes a prompt to the same agent,
 as in the dashboard, and the reply buffer is killed, going back to the
-dashboard, once it is sent; `P` shows the reply before, and `N` the one after, each
+dashboard, once it is sent; `M-p` shows the reply before, and `M-n` the one after, each
 under the prompt it answered (the header says how many turns back);
 `o` opens the agent's terminal buffer in another window, `d` opens dired
 in its directory, and `G` opens `magit-status` there, as in the dashboard.
@@ -219,8 +288,11 @@ too: the text written right before it (or, without one, the questions)
 shows as a reply, and the answers as the next prompt, one
 `question → answer` per line; `g`
 reads the transcript again and shows the newest turn (the buffer does
-not update by itself); `q` kills the buffer and goes back. These keys take precedence over
-those of `gfm-view-mode`.
+not update by itself); `q` kills the buffer and goes back. To read,
+`n` / `p` move by line, `f` / `b` by character, `v` / `V` by page,
+`N` / `P` by heading, and `l` recenters; `?` lists all the keys (see
+[Keybindings](#keybindings)). These keys take precedence over those of
+`gfm-view-mode`.
 
 Past replies come from Claude's transcript and Codex's rollout file,
 read backward from the end 256 KB at a time
@@ -228,7 +300,7 @@ read backward from the end 256 KB at a time
 for, so a long session does not have to be read whole. A reply's
 prompt is looked for up to 8 MB further back; a turn whose tools
 printed more than that shows `Prompt: (too far back to find)`. agy
-keeps no replies, so `P` has nothing to go back to.
+keeps no replies, so `M-p` has nothing to go back to.
 
 The hooks of `text-mode`, `markdown-mode`, `gfm-mode`, and
 `gfm-view-mode` do not run in the reply buffer, and the buffer does not
