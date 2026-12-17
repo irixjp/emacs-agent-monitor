@@ -285,7 +285,11 @@
   (should (eq (agent-monitor-dashboard--context-face 199999) 'agent-monitor-context-low))
   (should (eq (agent-monitor-dashboard--context-face 200000) 'agent-monitor-context-mid))
   (should (eq (agent-monitor-dashboard--context-face 299999) 'agent-monitor-context-mid))
-  (should (eq (agent-monitor-dashboard--context-face 300000) 'agent-monitor-context-high)))
+  (should (eq (agent-monitor-dashboard--context-face 300000) 'agent-monitor-context-high))
+  (should (eq (agent-monitor-dashboard--context-face 399999) 'agent-monitor-context-high))
+  (should (eq (agent-monitor-dashboard--context-face 400000) 'agent-monitor-context-very-high))
+  (should (eq (agent-monitor-dashboard--context-face 599999) 'agent-monitor-context-very-high))
+  (should (eq (agent-monitor-dashboard--context-face 600000) 'agent-monitor-context-critical)))
 
 (ert-deftest agent-monitor-dashboard-test-context-colored-when-cut ()
   ;; The token count keeps its face in a line cut to the window width.

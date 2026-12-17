@@ -121,8 +121,18 @@ the collapsed sessions."
   :group 'agent-monitor)
 
 (defface agent-monitor-context-high
-  '((t :foreground "dark red"))
-  "Face for a context of 300K tokens or more."
+  '((t :foreground "gold" :weight bold))
+  "Face for a context of 300K to under 400K tokens."
+  :group 'agent-monitor)
+
+(defface agent-monitor-context-very-high
+  '((t :foreground "dark red" :weight bold))
+  "Face for a context of 400K to under 600K tokens."
+  :group 'agent-monitor)
+
+(defface agent-monitor-context-critical
+  '((t :foreground "red3" :weight bold))
+  "Face for a context of 600K tokens or more."
   :group 'agent-monitor)
 
 (defface agent-monitor-unread
@@ -362,7 +372,9 @@ costs no more than a short one."
 
 (defun agent-monitor-dashboard--context-face (n)
   "Return the face for a context of N tokens."
-  (cond ((>= n 300000) 'agent-monitor-context-high)
+  (cond ((>= n 600000) 'agent-monitor-context-critical)
+        ((>= n 400000) 'agent-monitor-context-very-high)
+        ((>= n 300000) 'agent-monitor-context-high)
         ((>= n 200000) 'agent-monitor-context-mid)
         (t 'agent-monitor-context-low)))
 

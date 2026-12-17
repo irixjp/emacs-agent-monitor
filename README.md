@@ -385,8 +385,11 @@ The `Model:` line also shows the tokens in the context window as of the
 agent's last request: `Model: claude-opus-5-5  Context: 84.6K`. It is
 left out until the first reply of a session (and after `/clear`), and
 for agy. The count is blue under 200K (`agent-monitor-context-low`),
-dark yellow from 200K to under 300K (`agent-monitor-context-mid`), and
-dark red from 300K (`agent-monitor-context-high`).
+dark yellow from 200K to under 300K (`agent-monitor-context-mid`),
+bold bright yellow from 300K to under 400K (`agent-monitor-context-high`),
+bold dark red from 400K to under 600K
+(`agent-monitor-context-very-high`), and bold red from 600K
+(`agent-monitor-context-critical`).
 
 `Reply:` is shown for `DONE` and `IDLE`, in both views: it is the result
 of the turn that ended last. `IDLE` shows it too because ghostel turns
