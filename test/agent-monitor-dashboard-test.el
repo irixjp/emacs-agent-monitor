@@ -7,6 +7,10 @@
 (require 'ert)
 (require 'agent-monitor)
 
+;; Whether a font has the icons depends on the environment, so the cards
+;; are checked without them; the tests of the icons bind their own.
+(setq agent-monitor-dashboard-type-icons nil)
+
 (defun agent-monitor-dashboard-test--session (since)
   (make-agent-monitor-session
    :type "claude" :pid 1 :status "busy" :title "task" :cwd "/tmp"
@@ -300,6 +304,76 @@
     (should (looking-at "2.*…$"))
     (should (eq (get-text-property (point) 'face)
                 'agent-monitor-context-mid))))
+
+(ert-deftest agent-monitor-dashboard-test-type-icon-on-model-line ()
+  (let* ((agent-monitor-dashboard-type-icons '(("claude" . "C*") ("agy" . "G")))
+         (claude (make-agent-monitor-session
+                  :type "claude" :pid 1 :status "idle" :title "a" :cwd "/tmp/a"
+                  :model "m" :context 41700 :last-prompt "p"))
+         ;; agy reports no model: the icon stands alone.
+         (agy (make-agent-monitor-session
+               :type "agy" :pid 2 :status "idle" :title "b" :cwd "/tmp/b"
+               :last-prompt "p"))
+         ;; A type without an icon shows the model as before.
+         (codex (make-agent-monitor-session
+                 :type "codex" :pid 3 :status "idle" :title "c" :cwd "/tmp/c"
+                 :model "gpt" :last-prompt "p"))
+         (sessions (list claude agy codex)))
+    (cl-letf (((symbol-function 'char-displayable-p) (lambda (_char) t)))
+      (let ((text (agent-monitor-dashboard-test--render sessions)))
+        (should (string-match-p "\nPath: /tmp/a\nModel: C\\* m  Context: 41.7K\nPrompt: p\n" text))
+        (should (string-match-p "\nPath: /tmp/b\nModel: G\nPrompt: p\n" text))
+        (should (string-match-p "\nPath: /tmp/c\nModel: gpt\nPrompt: p\n" text)))
+      ;; The full view shows them too.
+      (should (string-match-p "\nPath: /tmp/b\nModel: G\nPrompt: p\n"
+                              (agent-monitor-dashboard-test--render (list agy) 'full)))
+      ;; The icon has the face of its type; the model name has none.
+      (with-current-buffer " *agent-monitor-test*"
+        (agent-monitor-dashboard-test--render (list claude))
+        (goto-char (point-min))
+        (search-forward "Model: ")
+        (should (eq (get-text-property (point) 'face) 'agent-monitor-icon-claude))
+        (should (eq (get-text-property (1+ (point)) 'face) 'agent-monitor-icon-claude))
+        (search-forward "C* ")
+        (should-not (get-text-property (point) 'face)))
+      ;; A cut line keeps the icon.
+      (with-temp-buffer
+        (agent-monitor-dashboard--insert-model "claude-opus-5-5" 250000 16 "C*")
+        (should (string-match-p "\\`Model: C\\* c.*…\n\\'" (buffer-string)))
+        (should (<= (string-width (buffer-string)) 16))))
+    ;; An icon with a character no font has is left out, and with it the
+    ;; line of a session whose model is not known.
+    (cl-letf (((symbol-function 'char-displayable-p) (lambda (char) (/= char ?G))))
+      (let ((text (agent-monitor-dashboard-test--render sessions)))
+        (should (string-match-p "\nModel: C\\* m  Context: 41.7K\n" text))
+        (should (string-match-p "\nPath: /tmp/b\nPrompt: p\n" text))))
+    (cl-letf (((symbol-function 'char-displayable-p) (lambda (char) (/= char ?*))))
+      (should (string-match-p "\nModel: m  Context: 41.7K\n"
+                              (agent-monitor-dashboard-test--render sessions))))
+    ;; No icons at all.
+    (let ((agent-monitor-dashboard-type-icons nil))
+      (cl-letf (((symbol-function 'char-displayable-p) (lambda (_char) t)))
+        (let ((text (agent-monitor-dashboard-test--render sessions)))
+          (should (string-match-p "\nModel: m  Context: 41.7K\n" text))
+          (should (string-match-p "\nPath: /tmp/b\nPrompt: p\n" text)))))))
+
+(ert-deftest agent-monitor-dashboard-test-type-icons-default ()
+  ;; The defaults cover every session type, one character each.
+  (let ((icons (eval (car (get 'agent-monitor-dashboard-type-icons 'standard-value)) t)))
+    (should (equal (mapcar #'car icons)
+                   (mapcar #'cdr agent-monitor-data--agent-programs)))
+    (dolist (icon icons)
+      (should (= (length (cdr icon)) 1))
+      (should (= (string-width (cdr icon)) 1))
+      ;; Each has a face with a color of its own.
+      (should (facep (intern-soft (concat "agent-monitor-icon-" (car icon))))))
+    (should (= (length (delete-dups
+                        (mapcar (lambda (icon)
+                                  (face-attribute
+                                   (intern (concat "agent-monitor-icon-" (car icon)))
+                                   :foreground nil t))
+                                icons)))
+               3))))
 
 (ert-deftest agent-monitor-dashboard-test-claude-reply-behind-large-entry ()
   ;; Claude writes a large attachment entry right after the final reply; the

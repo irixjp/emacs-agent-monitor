@@ -83,6 +83,20 @@ the collapsed sessions."
   :type '(choice (integer :tag "Seconds") (const :tag "Never" nil))
   :group 'agent-monitor)
 
+(defcustom agent-monitor-dashboard-type-icons
+  '(("claude" . "\uec82") ("codex" . "\uec81") ("agy" . "\uf1a0"))
+  "Icons that tell the agents apart on the `Model:' line.
+An alist of session type -> string, shown before the model name.  The
+defaults are Nerd Fonts glyphs: nf-cod-claude and nf-cod-openai, which
+Nerd Fonts 3.5.1 has and 3.4.0 does not, and nf-fa-google.  An icon is
+left out when Emacs has no font for one of its characters.  A session
+whose model is not known shows the icon alone.  nil shows no icons.
+The icon of type TYPE has the face `agent-monitor-icon-TYPE', if there
+is one."
+  :type '(alist :key-type (string :tag "Session type")
+                :value-type (string :tag "Icon"))
+  :group 'agent-monitor)
+
 (defface agent-monitor-card-asking
   '((((background dark)) :background "#3a2f05")
     (t :background "#fff3cc"))
@@ -145,6 +159,21 @@ the collapsed sessions."
 (defface agent-monitor-unread
   '((t :inherit warning :weight bold))
   "Face for the mark of a session that entered its state unseen."
+  :group 'agent-monitor)
+
+(defface agent-monitor-icon-claude
+  '((t :foreground "#D97757"))
+  "Face for the icon of Claude Code sessions: Claude's orange."
+  :group 'agent-monitor)
+
+(defface agent-monitor-icon-codex
+  '((t :foreground "#10A37F"))
+  "Face for the icon of Codex sessions: OpenAI's green."
+  :group 'agent-monitor)
+
+(defface agent-monitor-icon-agy
+  '((t :foreground "#4285F4"))
+  "Face for the icon of agy sessions: Google's blue."
   :group 'agent-monitor)
 
 (defface agent-monitor-help-key
@@ -413,20 +442,34 @@ costs no more than a short one."
                         (reverse path)
                         (max 0 (- columns (string-width ellipsis)))))))))
 
-(defun agent-monitor-dashboard--insert-model (model context &optional columns)
-  "Insert the line with MODEL and CONTEXT (tokens), if either is known.
-With COLUMNS, the line is cut to that many columns."
-  (let ((parts (delq nil
-                     (list (unless (string-empty-p model)
-                             (concat (propertize "Model: " 'face 'agent-monitor-label)
-                                     model))
-                           (when context
-                             (concat (propertize "Context: " 'face 'agent-monitor-label)
-                                     (propertize
-                                      (agent-monitor-dashboard--tokens-string
-                                       context)
-                                      'face (agent-monitor-dashboard--context-face
-                                             context))))))))
+(defun agent-monitor-dashboard--type-icon (type)
+  "Return the icon of session TYPE, or nil when there is none to show.
+An icon with a character Emacs has no font for is not shown.  The icon
+has the face `agent-monitor-icon-TYPE', if there is one."
+  (let ((icon (cdr (assoc type agent-monitor-dashboard-type-icons)))
+        (face (intern-soft (concat "agent-monitor-icon-" type))))
+    (and (stringp icon)
+         (not (string-empty-p icon))
+         (cl-every #'char-displayable-p icon)
+         (if (facep face) (propertize icon 'face face) icon))))
+
+(defun agent-monitor-dashboard--insert-model (model context &optional columns icon)
+  "Insert the line with ICON, MODEL, and CONTEXT (tokens), if any is known.
+ICON, the one of the session's type, comes before MODEL and is shown
+alone when MODEL is empty.  With COLUMNS, the line is cut to that many
+columns."
+  (let* ((name (mapconcat #'identity (delete "" (list (or icon "") model)) " "))
+         (parts (delq nil
+                      (list (unless (string-empty-p name)
+                              (concat (propertize "Model: " 'face 'agent-monitor-label)
+                                      name))
+                            (when context
+                              (concat (propertize "Context: " 'face 'agent-monitor-label)
+                                      (propertize
+                                       (agent-monitor-dashboard--tokens-string
+                                        context)
+                                       'face (agent-monitor-dashboard--context-face
+                                              context))))))))
     (when parts
       (let ((line (mapconcat #'identity parts "  ")))
         (insert (if columns
@@ -485,7 +528,9 @@ its reply take a few lines each."
     (insert (propertize "Path: " 'face 'agent-monitor-label)
             (if compact (agent-monitor-dashboard--fit-path cwd (max 1 (- columns 6))) cwd)
             "\n")
-    (agent-monitor-dashboard--insert-model model context (and compact columns))
+    (agent-monitor-dashboard--insert-model
+     model context (and compact columns)
+     (agent-monitor-dashboard--type-icon (agent-monitor-session-type session)))
     (agent-monitor-dashboard--insert-field
      "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width (if compact 1 3))
     (when (and activity (not (string-empty-p activity)))

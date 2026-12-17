@@ -14,6 +14,7 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 - Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
 - Show what the agent is doing (`Now:`) and Claude subagents
 - Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
+- Mark each agent's `Model:` line with a Nerd Fonts icon, when a font has it
 - Jump to the corresponding terminal buffer with `RET` / `o`
 - A desktop notification and an unread mark (`●`) when an agent asks, finishes, or fails while you are not looking at its buffer
 - Write a prompt in an Emacs buffer and send it (`s`), with a history of the prompts sent (`M-p` / `M-n`); interrupt a working agent (`C-c C-k`)
@@ -442,7 +443,7 @@ Now: approve Bash: emacs -Q --batch -L . -l ert
 |---|---|
 | status line | always: `●` when unread (see [Notifications and unread marks](#notifications-and-unread-marks)), state, time in it, agent, title |
 | `Path:` | always; a long path is cut at its start, so the project stays |
-| `Model:` | when the model or the context is known |
+| `Model:` | when the model or the context is known, or the agent has an icon (see [Icons of the agents](#icons-of-the-agents)) |
 | `Prompt:` | always (`(none)` before the first prompt) |
 | `Now:` | when the agent reports what it is doing or waits for |
 | `Reply:` | for `DONE` and `IDLE`: the start of what the agent last said |
@@ -473,6 +474,39 @@ turn, so it is left out. Right after you interrupt a turn with Esc, the
 card is `IDLE` with the interrupted prompt and the reply of the turn
 before it, since the interrupted turn has none.
 
+#### Icons of the agents
+
+The `Model:` line starts with an icon that tells the agents apart, set
+per session type in `agent-monitor-dashboard-type-icons`. The defaults
+are [Nerd Fonts](https://www.nerdfonts.com/) glyphs:
+
+| Agent | Glyph | Code point |
+|---|---|---|
+| Claude Code | `nf-cod-claude` | U+EC82 |
+| Codex | `nf-cod-openai` | U+EC81 |
+| agy | `nf-fa-google` | U+F1A0 |
+
+Each icon has the color of its maker, in a face of its own:
+`agent-monitor-icon-claude` (orange, `#D97757`),
+`agent-monitor-icon-codex` (green, `#10A37F`), and
+`agent-monitor-icon-agy` (blue, `#4285F4`).
+
+`nf-cod-claude` and `nf-cod-openai` are recent: Nerd Fonts 3.5.1 has
+them and 3.4.0 does not. An icon is left out when Emacs has no font for
+it, so without such a font the line looks as it did before. If your
+font lacks the two glyphs and another installed font has them, assign
+that font to them:
+
+```emacs-lisp
+(set-fontset-font t '(#xEC81 . #xEC82) (font-spec :family "Hack Nerd Font Mono"))
+```
+
+In a terminal Emacs cannot tell which glyphs the terminal's font has,
+and shows the icons whenever the terminal takes UTF-8. A session whose
+model is not known (agy always, the others until they record one) shows
+the icon alone, so with icons every card has a `Model:` line. Set the
+variable to nil for no icons, or leave a type out of it.
+
 Sessions are never hidden by default. To collapse sessions that have
 been `IDLE` for a long time into one summary line, set
 `agent-monitor-dashboard-stale-after` to a number of seconds; `i` then
@@ -494,6 +528,11 @@ shows or hides them.
 
 ;; Collapse sessions IDLE for this many seconds, or nil to never (default: nil)
 (setq agent-monitor-dashboard-stale-after nil)
+
+;; Icon of each session type on the Model: line, or nil for none
+;; (default: Nerd Fonts glyphs for claude, codex, and agy)
+(setq agent-monitor-dashboard-type-icons
+      '(("claude" . "\uec82") ("codex" . "\uec81") ("agy" . "\uf1a0")))
 
 ;; Seconds to gather OSC 7501 status changes before one redraw (default: 0.3)
 (setq agent-monitor-dashboard-osc-debounce 0.3)
