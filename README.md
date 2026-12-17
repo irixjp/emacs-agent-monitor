@@ -329,7 +329,7 @@ says:
 
 | Value | Where |
 |-------|-------|
-| `same-card-window` (default) | The window showing the terminal of the card at point in the dashboard, or of the top card when point is on none. When that terminal is not shown in the selected frame, as `other-window` |
+| `same-card-window` (default) | The window of the terminal of the card at point in the dashboard, or of the top card when point is on none: the window showing that terminal or, when it is not shown, the one that last showed it (the window `o` uses). When the selected frame has neither, as `other-window` |
 | `other-window` | Another window |
 | `same-window` | The selected window (the dashboard, when you press `R` or `x` there) |
 | `below`, `right` | A new window below or right of the selected one |

@@ -68,10 +68,12 @@ Used by `agent-monitor-resume' and `agent-monitor-launch' when
 `agent-monitor-resume-terminal' is ghostel; vterm always uses another
 window.  The value is one of:
 
-  `same-card-window'  The window showing the terminal of the dashboard
-                      card at point, or of the top card when point is
-                      on none.  When that terminal is not shown in the
-                      selected frame, as `other-window'.
+  `same-card-window'  The window of the terminal of the dashboard card
+                      at point, or of the top card when point is on
+                      none: the window showing that terminal or, when
+                      it is not shown, the one that last showed it.
+                      When the selected frame has neither, as
+                      `other-window'.
   `other-window'      Another window.
   `same-window'       The selected window.
   `below', `right'    A window below or right of the selected one.
@@ -293,10 +295,23 @@ ACCOUNT-WIDTH pads the account column so all candidates line up."
 
 ;;; --- Command ---
 
+(defun agent-monitor-resume--last-window (buf dashboard)
+  "Return the window that last showed BUF if a new terminal may go there.
+The window must be live, in the selected frame, not showing DASHBOARD,
+and not dedicated to its buffer."
+  (let ((win (agent-monitor-data-last-window buf)))
+    (and (window-live-p win)
+         (eq (window-frame win) (selected-frame))
+         (not (eq (window-buffer win) dashboard))
+         (not (window-dedicated-p win))
+         win)))
+
 (defun agent-monitor-resume--card-window ()
-  "Return the window showing the terminal of a dashboard card, or nil.
+  "Return the window of the terminal of a dashboard card, or nil.
 The card is the one at point in the dashboard, or the top one when point
-is on none.  Only windows of the selected frame count."
+is on none.  The window is the one showing the card's terminal or, when
+the terminal is not shown, the one that last showed it, which `o' in the
+dashboard uses too.  Only windows of the selected frame count."
   (let ((dashboard (get-buffer "*agent-monitor*")))
     (when dashboard
       (with-current-buffer dashboard
@@ -310,7 +325,9 @@ is on none.  Only windows of the selected frame count."
                                   (point-min) 'agent-monitor-session))))
                       (and top (get-text-property top 'agent-monitor-session)))))
                (buf (and session (agent-monitor-session-vterm-buffer session))))
-          (and (buffer-live-p buf) (get-buffer-window buf)))))))
+          (and (buffer-live-p buf)
+               (or (get-buffer-window buf)
+                   (agent-monitor-resume--last-window buf dashboard))))))))
 
 (defun agent-monitor-resume--display-action (display)
   "Return the `display-buffer' action for DISPLAY, or nil for another window.
@@ -369,12 +386,20 @@ It is shown as `agent-monitor-resume-display' says, and selected only if
   "Open a new terminal and return its buffer.
 The terminal is the one `agent-monitor-resume-terminal' names; it starts
 in `default-directory'.  ghostel is shown as `agent-monitor-resume-display'
-says; vterm in another window."
-  (pcase agent-monitor-resume-terminal
-    ('ghostel (agent-monitor-resume--open-ghostel))
-    (_
-     (require 'vterm)
-     (vterm-other-window t))))
+says; vterm in another window.
+
+Its windows are recorded from now on, not from when the dashboard first
+finds an agent in it: another terminal may replace it in its window
+before that, and its card would then have no window to open the next
+terminal in."
+  (let ((buf (pcase agent-monitor-resume-terminal
+               ('ghostel (agent-monitor-resume--open-ghostel))
+               (_
+                (require 'vterm)
+                (vterm-other-window t)))))
+    (when (buffer-live-p buf)
+      (agent-monitor-data--track-windows buf))
+    buf))
 
 (defun agent-monitor-resume--run-in-terminal (dir command)
   "Open a new terminal in DIR and type COMMAND into its shell.

@@ -83,6 +83,53 @@ non-nil.  Buffers and windows made by BODY are removed afterwards."
       (agent-monitor-display-test--dashboard)
       (should-not (agent-monitor-resume--card-window)))))
 
+(ert-deftest agent-monitor-display-test-card-last-window ()
+  ;; A card whose terminal is hidden: the window that last showed it.
+  (agent-monitor-display-test--with-ghostel
+    (let* ((a (get-buffer-create "term-a"))
+           (b (get-buffer-create "term-b"))
+           (w (agent-monitor-display-test--split a))
+           (record (lambda (window)
+                     (with-current-buffer b
+                       (setq agent-monitor-data--last-window window)))))
+      (agent-monitor-display-test--dashboard a b)
+      (goto-char (point-min))
+      (forward-line 2)
+      (funcall record w)
+      (should (eq (agent-monitor-resume--card-window) w))
+      ;; Not the window that shows the dashboard now.
+      (funcall record (selected-window))
+      (should-not (agent-monitor-resume--card-window))
+      ;; Not a window dedicated to its buffer.
+      (funcall record w)
+      (set-window-dedicated-p w t)
+      (should-not (agent-monitor-resume--card-window))
+      (set-window-dedicated-p w nil)
+      (should (eq (agent-monitor-resume--card-window) w))
+      ;; Not a deleted window.
+      (delete-window w)
+      (should-not (agent-monitor-resume--card-window)))))
+
+(ert-deftest agent-monitor-display-test-same-card-window-twice ()
+  ;; The first terminal replaces the card's; the second one opened from
+  ;; the same card goes to the same window, not to another one.
+  (agent-monitor-display-test--with-ghostel
+    (let* ((agent-monitor-resume-display 'same-card-window)
+           (agent-monitor-resume-select nil)
+           (origin (selected-window))
+           (a (get-buffer-create "term-a"))
+           (wa (agent-monitor-display-test--split a)))
+      (agent-monitor-display-test--dashboard a)
+      (agent-monitor-data--track-windows a)
+      (goto-char (point-min))
+      (let* ((first (agent-monitor-resume--open-terminal))
+             (second (agent-monitor-resume--open-terminal)))
+        (should (eq (window-buffer wa) second))
+        (should (= (length (window-list)) 2))
+        (should (eq (selected-window) origin))
+        ;; The first one's window is recorded although no card showed it.
+        (should (eq (agent-monitor-data-last-window first) wa))))))
+
 (ert-deftest agent-monitor-display-test-same-card-window ()
   (dolist (select '(nil t))
     (agent-monitor-display-test--with-ghostel
