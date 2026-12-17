@@ -956,8 +956,11 @@ nil while the buffer holds the user's own draft.")
 (defvar-local agent-monitor-dashboard--prompt-draft nil
   "The draft the buffer held when going back through the history began.")
 
-(defun agent-monitor-dashboard--prompt-history-read ()
-  "Return the saved prompts, newest first."
+(defun agent-monitor-dashboard--prompt-history-read (&optional set-aside)
+  "Return the saved prompts, newest first.
+A file that does not hold a history reads as empty.  With SET-ASIDE
+non-nil, for a caller about to write the file, it is renamed first, so
+that what it holds is not lost."
   (let ((file agent-monitor-dashboard-prompt-history-file))
     (when (and file (file-readable-p file))
       (condition-case err
@@ -965,26 +968,37 @@ nil while the buffer holds the user's own draft.")
             (let ((coding-system-for-read 'utf-8-unix))
               (insert-file-contents file))
             (goto-char (point-min))
-            (let ((data (ignore-error end-of-file (read (current-buffer)))))
-              (and (listp data) (cl-remove-if-not #'stringp data))))
+            ;; Nothing but comments and blanks is an empty history.
+            (when (re-search-forward "^[ \t]*[^; \t\n]" nil t)
+              (goto-char (match-beginning 0))
+              (let ((data (read (current-buffer))))
+                (unless (listp data)
+                  (error "Not a list of prompts"))
+                (cl-remove-if-not #'stringp data))))
         (error
          (message "agent-monitor: cannot read %s: %s" file (error-message-string err))
+         (when set-aside
+           (let ((bad (concat file (format-time-string ".bad-%Y%m%d%H%M%S"))))
+             (rename-file file bad)
+             (message "agent-monitor: kept the unreadable prompt history as %s" bad)))
          nil)))))
 
 (defun agent-monitor-dashboard--prompt-history-add (text)
   "Save TEXT as the newest prompt, dropping its older copies.
-The file is read again first, so prompts another Emacs saved stay."
-  (let ((file agent-monitor-dashboard-prompt-history-file))
+The file is read again first, so prompts another Emacs saved stay.
+TEXT is saved without its text properties: text copied from a Markdown
+buffer has some that hold a buffer, which cannot be read back."
+  (let ((file agent-monitor-dashboard-prompt-history-file)
+        (text (substring-no-properties text)))
     (when file
-      (let ((history (cons text (delete text (agent-monitor-dashboard--prompt-history-read))))
-            (coding-system-for-write 'utf-8-unix)
+      (let ((coding-system-for-write 'utf-8-unix)
             (print-length nil)
             (print-level nil))
-        (let ((max (max 1 agent-monitor-dashboard-prompt-history-length)))
-          (when (> (length history) max)
-            (setq history (cl-subseq history 0 max))))
         (condition-case err
-            (progn
+            (let ((history (cons text (delete text (agent-monitor-dashboard--prompt-history-read t))))
+                  (max (max 1 agent-monitor-dashboard-prompt-history-length)))
+              (when (> (length history) max)
+                (setq history (cl-subseq history 0 max)))
               (make-directory (file-name-directory (expand-file-name file)) t)
               (with-file-modes #o600
                 (with-temp-file file

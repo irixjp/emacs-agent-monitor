@@ -627,6 +627,57 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
     (should (equal (agent-monitor-dashboard--prompt-history-read)
                    '("second\nline again" "first" "second\nline")))))
 
+(ert-deftest agent-monitor-dashboard-test-prompt-history-text-properties ()
+  ;; Text copied from a Markdown buffer has properties that hold a
+  ;; buffer, which cannot be read back; they must not cost the history.
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--report vt "idle")
+    (dolist (text (list "old"
+                        (propertize "# Title" 'markdown-heading (list 1 8 vt))
+                        "new"))
+      (agent-monitor-send-prompt)
+      (insert text)
+      (agent-monitor-prompt-send))
+    (let ((saved (agent-monitor-dashboard--prompt-history-read)))
+      (should (equal saved '("new" "# Title" "old")))
+      (should-not (text-properties-at 0 (nth 1 saved))))))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-history-set-aside ()
+  ;; A file that does not read as a history is kept under another name
+  ;; before a new history is written.
+  (dolist (content '("(\"a\" #<buffer x>)" "(\"cut off" "\"not a list\""))
+    (let* ((dir (make-temp-file "am-prompt-history" t))
+           (file (expand-file-name "history.eld" dir))
+           (agent-monitor-dashboard-prompt-history-file file)
+           (inhibit-message t))
+      (unwind-protect
+          (progn
+            (with-temp-file file (insert ";; comment\n" content))
+            ;; Reading alone leaves the file where it is.
+            (should-not (agent-monitor-dashboard--prompt-history-read))
+            (should (equal (directory-files dir nil "\\`history") '("history.eld")))
+            (agent-monitor-dashboard--prompt-history-add "new")
+            (should (equal (agent-monitor-dashboard--prompt-history-read) '("new")))
+            (let ((bad (directory-files dir t "\\.bad-[0-9]+\\'")))
+              (should (= (length bad) 1))
+              (should (equal (with-temp-buffer
+                               (insert-file-contents (car bad))
+                               (buffer-string))
+                             (concat ";; comment\n" content)))))
+        (delete-directory dir t))))
+  ;; An empty file, or one with only comments, is an empty history.
+  (dolist (content '("" ";; comment\n\n"))
+    (let* ((dir (make-temp-file "am-prompt-history" t))
+           (file (expand-file-name "history.eld" dir))
+           (agent-monitor-dashboard-prompt-history-file file))
+      (unwind-protect
+          (progn
+            (with-temp-file file (insert content))
+            (agent-monitor-dashboard--prompt-history-add "new")
+            (should (equal (agent-monitor-dashboard--prompt-history-read) '("new")))
+            (should (equal (directory-files dir nil "\\`history") '("history.eld"))))
+        (delete-directory dir t)))))
+
 (ert-deftest agent-monitor-dashboard-test-prompt-history-file ()
   (let* ((dir (make-temp-file "am-prompt-history" t))
          (file (expand-file-name "sub/history.eld" dir))

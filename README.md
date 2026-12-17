@@ -182,7 +182,9 @@ and `M-n` with the one after; past the newest, `M-n` brings back what
 you were writing. A prompt brought back is edited and sent like any
 other. A prompt not sent (the agent was not `IDLE` or `DONE`) is not
 saved. The file is read again before each save, so prompts sent from
-another Emacs stay.
+another Emacs stay. Prompts are saved as plain text, without text
+properties. If the file cannot be read as a history, it is renamed with
+`.bad-` and the time appended before a new one is started.
 
 The buffer is in `agent-monitor-prompt-mode`, derived from `text-mode`.
 Add keys through its hook, for example to paste dictated text with
