@@ -219,7 +219,8 @@ cards. You are looking at a buffer when it is in the selected window of a frame
 that has focus (or whose focus Emacs cannot tell, as on a terminal
 without focus reporting), as ghostel decides it. The mark goes once you
 select a window showing the buffer, press a key in it, or the agent
-reports another state.
+reports another state. For a `DONE` card, reading its reply with `r`
+also clears the mark.
 
 If the state still holds 1 second later (`agent-monitor-notify-delay`),
 a notification is sent, so a permission granted on its own right away

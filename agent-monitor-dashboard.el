@@ -1643,7 +1643,10 @@ with its markup hidden; otherwise `agent-monitor-reply-mode'."
     (agent-monitor-reply-mode)))
 
 (defun agent-monitor-show-reply ()
-  "Show the full last reply of the session at point, in the same window."
+  "Show the full last reply of the session at point, in the same window.
+A DONE session's unread mark goes: the reply is what it finished with.
+An ASKING or ERROR session's mark stays, since the reply does not show
+what it asks or what failed."
   (interactive)
   (let ((session (agent-monitor-dashboard--session-at-point)))
     (if (not session)
@@ -1659,7 +1662,10 @@ with its markup hidden; otherwise `agent-monitor-reply-mode'."
           (agent-monitor-dashboard--reset-reply-history)
           (agent-monitor-dashboard--render-reply)
           (run-hooks 'agent-monitor-reply-hook))
-        (pop-to-buffer-same-window buf)))))
+        (pop-to-buffer-same-window buf)
+        (when (equal (agent-monitor-data-current-status session) "done")
+          (agent-monitor-notify-mark-read
+           (agent-monitor-session-vterm-buffer session)))))))
 
 (defun agent-monitor-dashboard--reset-reply-history ()
   "Start the reply buffer's history over, at the newest reply."

@@ -100,6 +100,12 @@ whose focus Emacs cannot tell, as ghostel decides it."
   (and (buffer-live-p buffer)
        (buffer-local-value 'agent-monitor-notify--unread buffer)))
 
+(defun agent-monitor-notify-mark-read (buffer)
+  "Clear BUFFER's unread mark, as if it had been looked at."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (agent-monitor-notify--set-unread nil))))
+
 (defun agent-monitor-notify--set-unread (value)
   "Set the current buffer's unread mark to VALUE; announce a change."
   (unless (eq (not value) (not agent-monitor-notify--unread))

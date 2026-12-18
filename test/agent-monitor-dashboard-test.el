@@ -1057,6 +1057,17 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
           (should (string-match-p "^new$" (buffer-string))))
       (kill-buffer vt))))
 
+(ert-deftest agent-monitor-dashboard-test-reply-clears-done-unread ()
+  ;; `r' clears the unread mark of a DONE agent only.
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (dolist (case '(("blocked" . t) ("error" . t) ("done" . nil)))
+      (agent-monitor-dashboard-test--report vt (car case))
+      (with-current-buffer vt (setq agent-monitor-notify--unread t))
+      (with-current-buffer dash
+        (agent-monitor-show-reply))
+      (should (eq (and (agent-monitor-notify-unread-p vt) t) (cdr case)))
+      (agent-monitor-reply-quit))))
+
 (ert-deftest agent-monitor-dashboard-test-reply-open-send-quit ()
   (agent-monitor-dashboard-test--with-prompt (session sent)
     ;; `r' shows the reply in the same window; `q' kills it and goes back.
