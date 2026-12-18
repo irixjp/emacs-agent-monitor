@@ -603,7 +603,7 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
     ;; evaluated.)
     (should (equal (eval (cadr tab-line-format) t) " To claude /tmp [IDLE]"))
     (let ((keys (eval (cadr header-line-format) t)))
-      (should (equal keys " C-c C-c:Send  C-c C-k:Cancel  M-p/M-n:History  C-c ?:Help"))
+      (should (equal keys " C-c C-c:Send  C-c C-k:Cancel  M-p/M-n/M-r:History  C-c ?:Help"))
       ;; Keys in bold, as `agent-monitor-help-key'.
       (should (eq (get-text-property 1 'face keys) 'agent-monitor-help-key))
       (should (eq (get-text-property 8 'face keys) 'agent-monitor-label)))
@@ -681,7 +681,7 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
     ;; M-p goes back, M-n forward, and past the newest the draft returns.
     (should (eq (key-binding (kbd "M-p")) #'agent-monitor-prompt-history-previous))
     (should (eq (key-binding (kbd "M-n")) #'agent-monitor-prompt-history-next))
-    (should (string-match-p "M-p/M-n:History" (agent-monitor-dashboard--prompt-header)))
+    (should (string-match-p "M-p/M-n/M-r:History" (agent-monitor-dashboard--prompt-header)))
     (agent-monitor-prompt-history-previous)
     (should (equal (buffer-string) "first"))
     (agent-monitor-prompt-history-previous)
@@ -704,6 +704,45 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
     (should (equal (car (last (funcall sent) 2)) (list vt "second\nline again" t)))
     (should (equal (agent-monitor-dashboard--prompt-history-read)
                    '("second\nline again" "first" "second\nline")))))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-history-search ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--report vt "idle")
+    (dolist (text '("third" "second\nline" "first"))
+      (agent-monitor-send-prompt)
+      (insert text)
+      (agent-monitor-prompt-send))
+    (agent-monitor-send-prompt)
+    (insert "draft")
+    (should (eq (key-binding (kbd "M-r")) #'agent-monitor-prompt-history-search))
+    (let (table hist)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt collection _pred require-match _initial history)
+                   (setq table collection hist history)
+                   (should require-match)
+                   "second\nline")))
+        (agent-monitor-prompt-history-search))
+      ;; Newest first, and the UI is told not to sort them.
+      (should (equal (all-completions "" table) '("first" "second\nline" "third")))
+      (should (eq (completion-metadata-get (completion-metadata "" table nil)
+                                           'display-sort-function)
+                  #'identity))
+      ;; The prompts stay out of the minibuffer history.
+      (should (eq hist t)))
+    (should (equal (buffer-string) "second\nline"))
+    ;; M-p and M-n go on from the prompt picked; the draft comes back.
+    (agent-monitor-prompt-history-previous)
+    (should (equal (buffer-string) "third"))
+    (agent-monitor-prompt-history-next)
+    (agent-monitor-prompt-history-next)
+    (should (equal (buffer-string) "first"))
+    (agent-monitor-prompt-history-next)
+    (should (equal (buffer-string) "draft"))
+    ;; Picking nothing leaves the prompt as it is.
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "")))
+      (agent-monitor-prompt-history-search))
+    (should (equal (buffer-string) "draft"))
+    (should-not agent-monitor-dashboard--prompt-history-index)))
 
 (ert-deftest agent-monitor-dashboard-test-prompt-history-text-properties ()
   ;; Text copied from a Markdown buffer has properties that hold a

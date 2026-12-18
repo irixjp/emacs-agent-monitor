@@ -924,7 +924,8 @@ killed after sending, going back to the dashboard; nil otherwise.")
 (defvar agent-monitor-dashboard-prompt-keybinding-hint
   '((agent-monitor-prompt-send . "Send")
     (agent-monitor-prompt-cancel . "Cancel")
-    ((agent-monitor-prompt-history-previous agent-monitor-prompt-history-next)
+    ((agent-monitor-prompt-history-previous agent-monitor-prompt-history-next
+      agent-monitor-prompt-history-search)
      . "History")
     (agent-monitor-show-keys . "Help"))
   "Keybinding hint shown in the header line of the prompt buffer.
@@ -981,7 +982,8 @@ reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
   "File that keeps the prompts sent from the prompt buffer, or nil for none.
 One history, newest first, is shared by all sessions and kept across
 restarts.  \\<agent-monitor-prompt-mode-map>\\[agent-monitor-prompt-history-previous] \
-and \\[agent-monitor-prompt-history-next] go through it."
+and \\[agent-monitor-prompt-history-next] go through it, and \
+\\[agent-monitor-prompt-history-search] picks from it."
   :type '(choice (file :tag "File") (const :tag "Keep none" nil))
   :group 'agent-monitor)
 
@@ -1092,6 +1094,34 @@ Past the newest one, the draft comes back."
       (agent-monitor-dashboard--prompt-replace
        (nth (1- index) agent-monitor-dashboard--prompt-history-items))))))
 
+(defun agent-monitor-prompt-history-search ()
+  "Pick a saved prompt with completion and replace the prompt with it.
+The saved prompts are offered newest first.  The draft is kept as by
+\\<agent-monitor-prompt-mode-map>\\[agent-monitor-prompt-history-previous], \
+so \\[agent-monitor-prompt-history-next] goes on from the prompt picked, \
+and past the newest one
+brings the draft back."
+  (interactive)
+  (let ((items (agent-monitor-dashboard--prompt-history-read)))
+    (if (null items)
+        (message "No saved prompt")
+      (let* (;; Completion UIs such as vertico sort the candidates unless
+             ;; the table says not to; the history is newest first.
+             (table (lambda (string pred action)
+                      (if (eq action 'metadata)
+                          '(metadata (display-sort-function . identity)
+                                     (cycle-sort-function . identity))
+                        (complete-with-action action items string pred))))
+             ;; HIST t: the prompts stay out of `minibuffer-history'.
+             (text (completing-read "Saved prompt: " table nil t nil t))
+             (index (cl-position text items :test #'string=)))
+        (when index
+          (unless agent-monitor-dashboard--prompt-history-index
+            (setq agent-monitor-dashboard--prompt-draft (buffer-string)))
+          (setq agent-monitor-dashboard--prompt-history-items items
+                agent-monitor-dashboard--prompt-history-index index)
+          (agent-monitor-dashboard--prompt-replace text))))))
+
 ;;; --- Checking what was sent ---
 
 (defconst agent-monitor-dashboard--submit-timeout 5
@@ -1182,6 +1212,7 @@ sent.  The text sent is saved in `agent-monitor-dashboard-prompt-history-file'."
     (define-key map (kbd "C-c C-k") #'agent-monitor-prompt-cancel)
     (define-key map (kbd "M-p") #'agent-monitor-prompt-history-previous)
     (define-key map (kbd "M-n") #'agent-monitor-prompt-history-next)
+    (define-key map (kbd "M-r") #'agent-monitor-prompt-history-search)
     (define-key map (kbd "C-c ?") #'agent-monitor-show-keys)
     map)
   "Keymap for `agent-monitor-prompt-mode'.")

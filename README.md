@@ -17,7 +17,7 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 - Mark each card's agent with a Nerd Fonts icon, when a font has it
 - Jump to the corresponding terminal buffer with `RET` / `o`
 - A desktop notification and an unread mark (`●`) when an agent asks, finishes, or fails while you are not looking at its buffer
-- Write a prompt in an Emacs buffer and send it (`s`), with a history of the prompts sent (`M-p` / `M-n`); interrupt a working agent (`C-c C-k`)
+- Write a prompt in an Emacs buffer and send it (`s`), with a history of the prompts sent (`M-p` / `M-n`, or pick one with `M-r`); interrupt a working agent (`C-c C-k`)
 - Finds agents asynchronously (`ps`, `lsof`); the only external command run synchronously is `sqlite3` for Codex and agy, which a collection runs only after their databases change
 
 ## Requirements
@@ -115,6 +115,7 @@ In the prompt buffer `s` opens (`agent-monitor-prompt-mode-map`):
 | `C-c C-c` | Send the prompt                       |
 | `C-c C-k` | Close the buffer, dropping the prompt |
 | `M-p` / `M-n` | Bring back the prompt sent before / after |
+| `M-r`     | Pick a prompt sent before, with completion |
 | `C-c ?`   | List the keys                         |
 
 In the detail buffer `D` opens (`agent-monitor-detail-mode-map`): `s`,
@@ -180,8 +181,10 @@ by you only; nil keeps none). It keeps the last 100 prompts
 again moves it to the top. In the prompt buffer, `M-p` replaces the
 text with the prompt before the one shown, starting from the newest,
 and `M-n` with the one after; past the newest, `M-n` brings back what
-you were writing. A prompt brought back is edited and sent like any
-other. A prompt not sent (the agent was not `IDLE` or `DONE`) is not
+you were writing. `M-r` picks one of them with completion, newest
+first (with vertico or the like, as a list you narrow down by typing);
+then `M-p` and `M-n` go on from the one picked. A prompt brought back
+is edited and sent like any other. A prompt not sent (the agent was not `IDLE` or `DONE`) is not
 saved. The file is read again before each save, so prompts sent from
 another Emacs stay. Prompts are saved as plain text, without text
 properties. If the file cannot be read as a history, it is renamed with
