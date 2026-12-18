@@ -157,8 +157,8 @@ is one."
   :group 'agent-monitor)
 
 (defface agent-monitor-unread
-  '((t :inherit warning :weight bold))
-  "Face for the mark of a session that entered its state unseen."
+  '((t :foreground "gold" :weight bold))
+  "Face for the mark of a session that entered its state unseen: yellow."
   :group 'agent-monitor)
 
 (defface agent-monitor-icon-claude

@@ -213,9 +213,9 @@ and in the detail buffer, for the session they show.
 
 When an agent starts asking (`ASKING`), finishes a turn (`DONE`), or
 fails (`ERROR`) while you are not looking at its buffer, the buffer is
-marked unread: its card shows `●` before the state
-(`agent-monitor-unread`) and moves up, right after the `ASKING` cards.
-You are looking at a buffer when it is in the selected window of a frame
+marked unread: its card shows a yellow `●` before the state
+(`agent-monitor-unread`, `gold`) and moves up, right after the `ASKING`
+cards. You are looking at a buffer when it is in the selected window of a frame
 that has focus (or whose focus Emacs cannot tell, as on a terminal
 without focus reporting), as ghostel decides it. The mark goes once you
 select a window showing the buffer, press a key in it, or the agent
