@@ -305,57 +305,61 @@
     (should (eq (get-text-property (point) 'face)
                 'agent-monitor-context-mid))))
 
-(ert-deftest agent-monitor-dashboard-test-type-icon-on-model-line ()
+(ert-deftest agent-monitor-dashboard-test-type-icon-before-type ()
   (let* ((agent-monitor-dashboard-type-icons '(("claude" . "C*") ("agy" . "G")))
          (claude (make-agent-monitor-session
                   :type "claude" :pid 1 :status "idle" :title "a" :cwd "/tmp/a"
                   :model "m" :context 41700 :last-prompt "p"))
-         ;; agy reports no model: the icon stands alone.
+         ;; agy reports no model: it has no Model: line.
          (agy (make-agent-monitor-session
                :type "agy" :pid 2 :status "idle" :title "b" :cwd "/tmp/b"
                :last-prompt "p"))
-         ;; A type without an icon shows the model as before.
+         ;; A type without an icon shows the type alone.
          (codex (make-agent-monitor-session
                  :type "codex" :pid 3 :status "idle" :title "c" :cwd "/tmp/c"
                  :model "gpt" :last-prompt "p"))
          (sessions (list claude agy codex)))
     (cl-letf (((symbol-function 'char-displayable-p) (lambda (_char) t)))
       (let ((text (agent-monitor-dashboard-test--render sessions)))
-        (should (string-match-p "\nPath: /tmp/a\nModel: C\\* m  Context: 41.7K\nPrompt: p\n" text))
-        (should (string-match-p "\nPath: /tmp/b\nModel: G\nPrompt: p\n" text))
-        (should (string-match-p "\nPath: /tmp/c\nModel: gpt\nPrompt: p\n" text)))
+        (should (string-match-p "\\] C\\* claude: a\nPath: /tmp/a\nModel: m  Context: 41.7K\nPrompt: p\n" text))
+        (should (string-match-p "\\] G agy: b\nPath: /tmp/b\nPrompt: p\n" text))
+        (should (string-match-p "\\] codex: c\nPath: /tmp/c\nModel: gpt\nPrompt: p\n" text)))
       ;; The full view shows them too.
-      (should (string-match-p "\nPath: /tmp/b\nModel: G\nPrompt: p\n"
+      (should (string-match-p "\\] G agy: b\nPath: /tmp/b\nPrompt: p\n"
                               (agent-monitor-dashboard-test--render (list agy) 'full)))
-      ;; The icon has the face of its type; the model name has none.
+      ;; The icon has the face of its type; the type keeps its own.
       (with-current-buffer " *agent-monitor-test*"
         (agent-monitor-dashboard-test--render (list claude))
         (goto-char (point-min))
-        (search-forward "Model: ")
+        (search-forward "] C")
+        (backward-char)
         (should (eq (get-text-property (point) 'face) 'agent-monitor-icon-claude))
         (should (eq (get-text-property (1+ (point)) 'face) 'agent-monitor-icon-claude))
         (search-forward "C* ")
-        (should-not (get-text-property (point) 'face)))
-      ;; A cut line keeps the icon.
-      (with-temp-buffer
-        (agent-monitor-dashboard--insert-model "claude-opus-5-5" 250000 16 "C*")
-        (should (string-match-p "\\`Model: C\\* c.*…\n\\'" (buffer-string)))
-        (should (<= (string-width (buffer-string)) 16))))
-    ;; An icon with a character no font has is left out, and with it the
-    ;; line of a session whose model is not known.
+        (should (eq (get-text-property (point) 'face) 'agent-monitor-label)))
+      ;; A cut first line counts the icon.
+      (let ((long (make-agent-monitor-session
+                   :type "claude" :pid 4 :status "idle" :title (make-string 200 ?x)
+                   :cwd "/tmp/d" :last-prompt "p")))
+        (with-current-buffer " *agent-monitor-test*"
+          (agent-monitor-dashboard-test--render (list long))
+          (goto-char (point-min))
+          (search-forward "C* claude: ")
+          (should (<= (string-width (buffer-substring (line-beginning-position)
+                                                      (line-end-position)))
+                      (- (window-width) 2)))
+          (should (eq (char-before (line-end-position)) ?…)))))
+    ;; An icon with a character no font has is left out.
     (cl-letf (((symbol-function 'char-displayable-p) (lambda (char) (/= char ?G))))
       (let ((text (agent-monitor-dashboard-test--render sessions)))
-        (should (string-match-p "\nModel: C\\* m  Context: 41.7K\n" text))
-        (should (string-match-p "\nPath: /tmp/b\nPrompt: p\n" text))))
-    (cl-letf (((symbol-function 'char-displayable-p) (lambda (char) (/= char ?*))))
-      (should (string-match-p "\nModel: m  Context: 41.7K\n"
-                              (agent-monitor-dashboard-test--render sessions))))
+        (should (string-match-p "\\] C\\* claude: a\n" text))
+        (should (string-match-p "\\] agy: b\n" text))))
     ;; No icons at all.
     (let ((agent-monitor-dashboard-type-icons nil))
       (cl-letf (((symbol-function 'char-displayable-p) (lambda (_char) t)))
         (let ((text (agent-monitor-dashboard-test--render sessions)))
-          (should (string-match-p "\nModel: m  Context: 41.7K\n" text))
-          (should (string-match-p "\nPath: /tmp/b\nPrompt: p\n" text)))))))
+          (should (string-match-p "\\] claude: a\nPath: /tmp/a\nModel: m  Context: 41.7K\n" text))
+          (should (string-match-p "\\] agy: b\nPath: /tmp/b\nPrompt: p\n" text)))))))
 
 (ert-deftest agent-monitor-dashboard-test-type-icons-default ()
   ;; The defaults cover every session type, one character each.

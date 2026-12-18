@@ -85,12 +85,12 @@ the collapsed sessions."
 
 (defcustom agent-monitor-dashboard-type-icons
   '(("claude" . "\uec82") ("codex" . "\uec81") ("agy" . "\uf1a0"))
-  "Icons that tell the agents apart on the `Model:' line.
-An alist of session type -> string, shown before the model name.  The
+  "Icons that tell the agents apart on the first line of each card.
+An alist of session type -> string, shown before the type.  The
 defaults are Nerd Fonts glyphs: nf-cod-claude and nf-cod-openai, which
 Nerd Fonts 3.5.1 has and 3.4.0 does not, and nf-fa-google.  An icon is
-left out when Emacs has no font for one of its characters.  A session
-whose model is not known shows the icon alone.  nil shows no icons.
+left out when Emacs has no font for one of its characters.  nil shows
+no icons.
 The icon of type TYPE has the face `agent-monitor-icon-TYPE', if there
 is one."
   :type '(alist :key-type (string :tag "Session type")
@@ -453,16 +453,13 @@ has the face `agent-monitor-icon-TYPE', if there is one."
          (cl-every #'char-displayable-p icon)
          (if (facep face) (propertize icon 'face face) icon))))
 
-(defun agent-monitor-dashboard--insert-model (model context &optional columns icon)
-  "Insert the line with ICON, MODEL, and CONTEXT (tokens), if any is known.
-ICON, the one of the session's type, comes before MODEL and is shown
-alone when MODEL is empty.  With COLUMNS, the line is cut to that many
-columns."
-  (let* ((name (mapconcat #'identity (delete "" (list (or icon "") model)) " "))
-         (parts (delq nil
-                      (list (unless (string-empty-p name)
+(defun agent-monitor-dashboard--insert-model (model context &optional columns)
+  "Insert the line with MODEL and CONTEXT (tokens), if either is known.
+With COLUMNS, the line is cut to that many columns."
+  (let* ((parts (delq nil
+                      (list (unless (string-empty-p model)
                               (concat (propertize "Model: " 'face 'agent-monitor-label)
-                                      name))
+                                      model))
                             (when context
                               (concat (propertize "Context: " 'face 'agent-monitor-label)
                                       (propertize
@@ -500,7 +497,7 @@ its reply take a few lines each."
          (activity (agent-monitor-session-activity session))
          (reply (agent-monitor-session-last-reply session))
          (start (point)))
-    ;; Line 1: [● ][STATUS PROGRESS% ELAPSED] type: title
+    ;; Line 1: [● ][STATUS PROGRESS% ELAPSED] [icon ]type: title
     (let ((mark (if (agent-monitor-dashboard--unread-p session)
                     (propertize "● " 'face 'agent-monitor-unread)
                   ""))
@@ -508,19 +505,23 @@ its reply take a few lines each."
                   status (agent-monitor-session-state-since session) status-face
                   (agent-monitor-session-progress session)))
           (type (or (agent-monitor-session-type session) ""))
+          (icon (let ((icon (agent-monitor-dashboard--type-icon
+                             (agent-monitor-session-type session))))
+                  (if icon (concat icon " ") "")))
           (name (if (string-empty-p title)
                     (or (agent-monitor-session-name session) "")
                   title)))
       (insert mark
               label
               " "
+              icon
               (propertize type 'face 'agent-monitor-label)
               ": "
               (propertize (if compact
                               (truncate-string-to-width
                                name
                                (max 1 (- columns (string-width mark) (string-width label)
-                                         (string-width type) 3))
+                                         (string-width icon) (string-width type) 3))
                                nil nil "…")
                             name)
                           'face 'agent-monitor-session-name)
@@ -528,9 +529,7 @@ its reply take a few lines each."
     (insert (propertize "Path: " 'face 'agent-monitor-label)
             (if compact (agent-monitor-dashboard--fit-path cwd (max 1 (- columns 6))) cwd)
             "\n")
-    (agent-monitor-dashboard--insert-model
-     model context (and compact columns)
-     (agent-monitor-dashboard--type-icon (agent-monitor-session-type session)))
+    (agent-monitor-dashboard--insert-model model context (and compact columns))
     (agent-monitor-dashboard--insert-field
      "Prompt: " (if (string-empty-p prompt) "(none)" prompt) width (if compact 1 3))
     (when (and activity (not (string-empty-p activity)))
