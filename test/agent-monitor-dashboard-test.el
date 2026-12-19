@@ -1538,5 +1538,153 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                 (should (eq (lookup-key special-mode-map (kbd "q")) special-q)))
             (kill-buffer "*agent-monitor-detail*")))))))
 
+;;; --- Status guessed from the transcript ---
+
+(ert-deftest agent-monitor-dashboard-test-estimated-label ()
+  (let ((session (make-agent-monitor-session
+                  :type "claude" :pid 1 :status "idle" :estimated "idle"
+                  :title "task" :cwd "/tmp" :vterm-buffer (current-buffer))))
+    ;; A guess has a question mark, on the card and in the reply buffer.
+    (should (string-match-p "^\\[IDLE\\?\\] claude: task$"
+                            (agent-monitor-dashboard-test--render (list session))))
+    (should (string-match-p "^\\[IDLE\\?\\] claude /tmp$"
+                            (agent-monitor-dashboard-test--reply-text session)))
+    ;; Not once a report sets the status.
+    (setf (agent-monitor-session-reported session) t)
+    (should (string-match-p "^\\[IDLE\\] claude: task$"
+                            (agent-monitor-dashboard-test--render (list session))))))
+
+(defmacro agent-monitor-dashboard-test--with-guess (&rest body)
+  "Run BODY with GUESS as what Claude's transcript says when read.
+RECHECKS counts the re-reads scheduled."
+  `(let ((guess nil)
+         (rechecks 0))
+     (cl-letf (((symbol-function 'agent-monitor-claude-estimate-status)
+                (lambda (_session) guess))
+               ((symbol-function 'agent-monitor-dashboard--schedule-recheck)
+                (lambda (_session) (cl-incf rechecks))))
+       ,@body)))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-estimated ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--with-messages
+     (agent-monitor-dashboard-test--with-guess
+      (agent-monitor-dashboard-test--report vt nil)
+      (agent-monitor-send-prompt)
+      (insert "go")
+      ;; No report, no transcript: not sent.
+      (agent-monitor-prompt-send)
+      (should-not (funcall sent))
+      (should (equal (car messages)
+                     "Not sent: the agent is RUNNING (only IDLE or DONE takes a prompt)"))
+      ;; Working, as the transcript says when read at sending.
+      (setq guess "busy")
+      (agent-monitor-prompt-send)
+      (should-not (funcall sent))
+      (should (equal (car messages)
+                     "Not sent: the agent is BUSY? (only IDLE or DONE takes a prompt)"))
+      ;; The tab line shows the guess on record.
+      (setf (agent-monitor-session-estimated session) "idle")
+      (should (equal (agent-monitor-dashboard--prompt-target) " To claude /tmp [IDLE?]"))
+      ;; Its turn ended: sent.  No report will come to watch for, so the
+      ;; transcript is read again soon instead.
+      (setq guess "idle")
+      (agent-monitor-prompt-send)
+      (should (equal (funcall sent) (list (list vt "go" t) (list vt :return nil))))
+      (should-not (buffer-local-value 'agent-monitor-notify--watchers vt))
+      (should (= rechecks 1))))))
+
+(ert-deftest agent-monitor-dashboard-test-interrupt-estimated ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--with-messages
+     (agent-monitor-dashboard-test--with-guess
+      (let (keys)
+        (cl-letf (((symbol-function 'vterm-send-key)
+                   (lambda (key &rest _) (push (list (current-buffer) key) keys))))
+          (agent-monitor-dashboard-test--report vt nil)
+          (setq guess "idle")
+          (agent-monitor-interrupt)
+          (should-not keys)
+          (should (equal (car messages)
+                         "Not interrupted: the agent is IDLE? (only BUSY or ASKING)"))
+          ;; Working by the transcript: Esc, then read again; no report
+          ;; to watch for.
+          (setq guess "busy")
+          (agent-monitor-interrupt)
+          (should (equal keys (list (list vt "<escape>"))))
+          (should (= rechecks 1))
+          (should-not (buffer-local-value 'agent-monitor-notify--watchers vt))))))))
+
+;;; --- Slash commands in the prompt buffer ---
+
+(ert-deftest agent-monitor-dashboard-test-prompt-slash-command-not-watched ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--with-messages
+     (agent-monitor-dashboard-test--report-change vt "idle")
+     (agent-monitor-send-prompt)
+     (insert "/clear")
+     (agent-monitor-prompt-send)
+     (should (equal (car (funcall sent)) (list vt "/clear" t)))
+     ;; /clear starts no work, so none is waited for.
+     (should-not (buffer-local-value 'agent-monitor-notify--watchers vt)))))
+
+(ert-deftest agent-monitor-dashboard-test-prompt-command-completion ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (agent-monitor-dashboard-test--report vt "idle")
+    (let ((agent-monitor-dashboard-prompt-commands '("clear" "btw")))
+      ;; A hook that rebuilds the list (as one merging it with cape)
+      ;; still leaves the commands first.
+      (let ((text-mode-hook (list (lambda ()
+                                    (setq-local completion-at-point-functions
+                                                (list #'ignore))))))
+        (agent-monitor-send-prompt))
+      (should (equal completion-at-point-functions
+                     (list #'agent-monitor-dashboard--prompt-command-capf #'ignore)))
+      ;; A / alone offers them all, for Corfu too.
+      (insert "/")
+      (let ((result (agent-monitor-dashboard--prompt-command-capf)))
+        (should (equal (cl-subseq result 0 3) (list 1 2 '("/clear" "/btw"))))
+        (should (eq (plist-get (nthcdr 3 result) :company-prefix-length) t))
+        (should (eq (plist-get (nthcdr 3 result) :exclusive) 'no)))
+      (insert "cl")
+      (completion-at-point)
+      (should (equal (buffer-string) "/clear"))
+      ;; Blanks before it are fine, and point may be inside it.
+      (erase-buffer)
+      (insert "\n  /btw")
+      (backward-char 2)
+      (should (equal (cl-subseq (agent-monitor-dashboard--prompt-command-capf) 0 2)
+                     (list 4 8)))
+      ;; Not after other text, nor without a slash.
+      (dolist (text '("see /cl" "cl" "a\n/cl"))
+        (erase-buffer)
+        (insert text)
+        (should-not (agent-monitor-dashboard--prompt-command-capf)))
+      ;; Claude's commands only.
+      (erase-buffer)
+      (insert "/")
+      (setf (agent-monitor-session-type session) "codex")
+      (should-not (agent-monitor-dashboard--prompt-command-capf)))))
+
+;;; --- Reply buffer's directory ---
+
+(ert-deftest agent-monitor-dashboard-test-reply-default-directory ()
+  (agent-monitor-dashboard-test--with-prompt (session sent)
+    (let ((dir (make-temp-file "am-cwd" t)))
+      (unwind-protect
+          (progn
+            ;; Relative paths in the reply open from the session's cwd.
+            (setf (agent-monitor-session-cwd session) dir)
+            (agent-monitor-show-reply)
+            (should (equal default-directory (file-name-as-directory dir)))
+            (agent-monitor-reply-quit)
+            ;; A cwd that is gone is not used.
+            (delete-directory dir)
+            (let ((before default-directory))
+              (agent-monitor-show-reply)
+              (should (equal default-directory before))
+              (agent-monitor-reply-quit)))
+        (when (file-directory-p dir) (delete-directory dir))))))
+
 (provide 'agent-monitor-dashboard-test)
 ;;; agent-monitor-dashboard-test.el ends here

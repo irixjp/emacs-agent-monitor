@@ -186,11 +186,56 @@ tokens.  Return nil when MSG has no usage or it is all zero."
                                          cache_read_input_tokens))))))
     (and used (> used 0) used)))
 
+(defconst agent-monitor-claude--turn-end-reasons
+  '("end_turn" "stop_sequence" "max_tokens" "refusal")
+  "Stop reasons of an assistant message after which Claude waits for the user.")
+
+(defconst agent-monitor-claude--local-record-re
+  "\\`<\\(?:command-name\\|local-command-\\|bash-\\)"
+  "Matches the text of a user record that a local command wrote.
+Such a command (as /clear or /model, or a shell command run with !)
+does not start a turn.  A slash command that sends a prompt, such as a
+skill, starts with <command-message> instead.")
+
+(defun agent-monitor-claude--turn-state (entries)
+  "Guess from transcript ENTRIES whether Claude works or waits.
+The newest user or assistant message tells; subagent and meta messages
+are skipped.  Return \"idle\" when it is an assistant message that
+ended its turn, the note that the user interrupted the turn, a local
+command's record, or the summary after compaction; \"busy\" for any
+other; nil when ENTRIES has none.  A question Claude asks, waiting for
+permission or an answer, reads as \"busy\": it ends no turn."
+  (let ((state nil)
+        (rest (reverse entries)))
+    (while (and rest (not state))
+      (let* ((entry (car rest))
+             (type (alist-get 'type entry)))
+        (when (and (member type '("user" "assistant"))
+                   (not (eq (alist-get 'isSidechain entry) t))
+                   (not (eq (alist-get 'isMeta entry) t)))
+          (let ((msg (alist-get 'message entry)))
+            (setq state
+                  (if (equal type "assistant")
+                      (if (member (alist-get 'stop_reason msg)
+                                  agent-monitor-claude--turn-end-reasons)
+                          "idle"
+                        "busy")
+                    (let ((text (agent-monitor-claude--extract-text
+                                 (alist-get 'content msg))))
+                      (if (or (eq (alist-get 'isCompactSummary entry) t)
+                              (string-prefix-p "[Request interrupted by user" text)
+                              (string-match-p agent-monitor-claude--local-record-re text))
+                          "idle"
+                        "busy")))))))
+      (setq rest (cdr rest)))
+    state))
+
 (defun agent-monitor-claude--extract-summary (entries)
   "Extract title, last-prompt, model, last reply, and context from ENTRIES.
 The last reply is the text of the newest assistant message that ended
 its turn (`end_turn'), i.e. what the agent finally said.  The context
-is the tokens the newest main (not subagent) assistant message used."
+is the tokens the newest main (not subagent) assistant message used.
+The turn state is guessed by `agent-monitor-claude--turn-state'."
   (let (title last-prompt last-human-prompt model reply used)
     (dolist (entry (reverse entries))
       (let ((type (alist-get 'type entry)))
@@ -222,7 +267,8 @@ is the tokens the newest main (not subagent) assistant message used."
       (last-prompt . ,(or last-human-prompt last-prompt))
       (model . ,model)
       (last-reply . ,reply)
-      (context-used . ,used))))
+      (context-used . ,used)
+      (turn-state . ,(agent-monitor-claude--turn-state entries)))))
 
 ;;; --- Reply history ---
 
@@ -320,7 +366,31 @@ a quick look says they may hold text."
 
 (defvar agent-monitor-claude--enrich-cache (make-hash-table :test 'equal)
   "Cache keyed by session-id.
-Values: (mtime title last-prompt model reply context-used).")
+Values: (mtime title last-prompt model reply context-used turn-state).")
+
+(defun agent-monitor-claude--transcript-data (session)
+  "Return what SESSION's transcript says, or nil when there is none.
+The value is the list (TITLE LAST-PROMPT MODEL REPLY CONTEXT-USED
+TURN-STATE).  The transcript is parsed again only when its modification
+time changed."
+  (let* ((cwd (agent-monitor-session-cwd session))
+         (sid (agent-monitor-session-session-id session))
+         (file (and cwd sid (agent-monitor-claude--transcript-path cwd sid))))
+    (when (and file (file-readable-p file))
+      (let ((mtime (file-attribute-modification-time (file-attributes file)))
+            (cached (gethash sid agent-monitor-claude--enrich-cache)))
+        (if (and cached (equal (car cached) mtime))
+            (cdr cached)
+          (let* ((summary (agent-monitor-claude--extract-summary
+                           (agent-monitor-claude--read-tail-expanding file)))
+                 (data (list (or (alist-get 'title summary) "")
+                             (or (alist-get 'last-prompt summary) "")
+                             (or (alist-get 'model summary) "")
+                             (alist-get 'last-reply summary)
+                             (alist-get 'context-used summary)
+                             (alist-get 'turn-state summary))))
+            (puthash sid (cons mtime data) agent-monitor-claude--enrich-cache)
+            data))))))
 
 (defun agent-monitor-claude-enrich (session)
   "Fill in SESSION from its session file and transcript.
@@ -333,28 +403,21 @@ The transcript is parsed again only when its modification time changed."
       (let ((cwd (alist-get 'cwd info)))
         (when (and (stringp cwd) (not (string-empty-p cwd)))
           (setf (agent-monitor-session-cwd session) cwd)))))
-  (let* ((cwd (agent-monitor-session-cwd session))
-         (sid (agent-monitor-session-session-id session))
-         (file (and cwd sid (agent-monitor-claude--transcript-path cwd sid))))
-    (when (and file (file-readable-p file))
-      (let* ((mtime (file-attribute-modification-time (file-attributes file)))
-             (cached (gethash sid agent-monitor-claude--enrich-cache))
-             (data (if (and cached (equal (car cached) mtime))
-                       (cdr cached)
-                     (let* ((summary (agent-monitor-claude--extract-summary
-                                      (agent-monitor-claude--read-tail-expanding file)))
-                            (data (list (or (alist-get 'title summary) "")
-                                        (or (alist-get 'last-prompt summary) "")
-                                        (or (alist-get 'model summary) "")
-                                        (alist-get 'last-reply summary)
-                                        (alist-get 'context-used summary))))
-                       (puthash sid (cons mtime data) agent-monitor-claude--enrich-cache)
-                       data))))
-        (setf (agent-monitor-session-title session) (nth 0 data)
-              (agent-monitor-session-last-prompt session) (nth 1 data)
-              (agent-monitor-session-model session) (nth 2 data)
-              (agent-monitor-session-last-reply session) (nth 3 data)
-              (agent-monitor-session-context session) (nth 4 data))))))
+  (let ((data (agent-monitor-claude--transcript-data session)))
+    (setf (agent-monitor-session-estimated session) (nth 5 data))
+    (when data
+      (setf (agent-monitor-session-title session) (nth 0 data)
+            (agent-monitor-session-last-prompt session) (nth 1 data)
+            (agent-monitor-session-model session) (nth 2 data)
+            (agent-monitor-session-last-reply session) (nth 3 data)
+            (agent-monitor-session-context session) (nth 4 data)))))
+
+(defun agent-monitor-claude-estimate-status (session)
+  "Guess SESSION's status from its transcript as it is now.
+Return \"idle\" or \"busy\" (see `agent-monitor-claude--turn-state'), or nil
+when there is no transcript.  Its file is checked now, and parsed again
+only when it changed."
+  (nth 5 (agent-monitor-claude--transcript-data session)))
 
 ;;; --- Detail ---
 

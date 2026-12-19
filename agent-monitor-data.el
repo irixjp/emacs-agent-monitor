@@ -24,6 +24,7 @@
 (declare-function agent-monitor-agy-enrich "agent-monitor-agy")
 (declare-function agent-monitor-agy-detail "agent-monitor-agy")
 (declare-function agent-monitor-claude-history "agent-monitor-claude")
+(declare-function agent-monitor-claude-estimate-status "agent-monitor-claude")
 (declare-function agent-monitor-codex-history "agent-monitor-codex")
 (declare-function vterm-send-string "vterm")
 (declare-function vterm-send-return "vterm")
@@ -58,7 +59,10 @@
   ;; What the agent last said when it finished a turn.
   last-reply
   ;; Tokens in the context window as of the last request, or nil.
-  context)
+  context
+  ;; Status guessed from the agent's data ("idle" or "busy"), or
+  ;; nil; shown while no OSC 7501 report sets the status.
+  estimated)
 
 ;;; --- Finding agents in terminal buffers ---
 
@@ -398,12 +402,33 @@ The record counts only when the reporting app matches the session type."
          (root (and app (agent-monitor-osc-state buf))))
     (and root (equal (plist-get root :app) app) root)))
 
-(defun agent-monitor-data-current-status (session)
+(defun agent-monitor-data-estimate-status (session)
+  "Guess SESSION's status from its agent's data, reading it now.
+Return \"idle\" or \"busy\", or nil when the agent's data cannot tell.
+Only Claude's transcript is read for this."
+  (condition-case nil
+      (pcase (agent-monitor-session-type session)
+        ("claude" (agent-monitor-claude-estimate-status session)))
+    (error nil)))
+
+(defun agent-monitor-data-reported-p (session)
+  "Return non-nil if an OSC 7501 report sets SESSION's status now."
+  (and (agent-monitor-data--osc-root session) t))
+
+(defun agent-monitor-data-current-status (session &optional fresh)
   "Return SESSION's status from the latest OSC 7501 report, without storing it.
 Unlike the `status' slot, this reflects reports that arrived after the
-dashboard last drew SESSION.  \"running\" when there is no report."
-  (agent-monitor-data-osc-status
-   (plist-get (agent-monitor-data--osc-root session) :state)))
+dashboard last drew SESSION.  Without a report, the status guessed from
+the agent's data (the `estimated' slot, or with FRESH non-nil, guessed
+again now with `agent-monitor-data-estimate-status'), or \"running\"
+when there is none."
+  (let ((root (agent-monitor-data--osc-root session)))
+    (if root
+        (agent-monitor-data-osc-status (plist-get root :state))
+      (or (if fresh
+              (agent-monitor-data-estimate-status session)
+            (agent-monitor-session-estimated session))
+          "running"))))
 
 (defconst agent-monitor-data--osc-reply-types '("agy")
   "Session types whose message on a `done' report is their reply.
@@ -420,11 +445,13 @@ That reply is only its first line; see `agent-monitor-data--osc-reply-types'."
 Applied only when the reporting app matches the session type, so a
 buffer that switched agents, or a crashed agent that never cleared its
 record, cannot leak a stale state.  Without a report the status is
-\"running\".  A title in the report (agy sends its conversation title)
-replaces the one read from the agent's data: it belongs to this
-terminal, and arrives as soon as the agent has it.  For an agent whose
-reply is reported (`agent-monitor-data-osc-reply-p'), the message of
-its newest `done' report is the last reply, and not what it is doing.
+the one guessed from the agent's data (the `estimated' slot), or
+\"running\" when there is none.  A title in the report (agy sends its
+conversation title) replaces the one read from the agent's data: it
+belongs to this terminal, and arrives as soon as the agent has it.
+For an agent whose reply is reported (`agent-monitor-data-osc-reply-p'),
+the message of its newest `done' report is the last reply, and not what
+it is doing.
 Safe to call repeatedly."
   (let* ((buf (agent-monitor-session-vterm-buffer session))
          (root (agent-monitor-data--osc-root session))
@@ -448,7 +475,8 @@ Safe to call repeatedly."
                 (or msg
                     (and (member status '("busy" "waiting"))
                          (agent-monitor-data--activity session)))))
-      (setf (agent-monitor-session-status session) "running"
+      (setf (agent-monitor-session-status session)
+            (or (agent-monitor-session-estimated session) "running")
             (agent-monitor-session-activity session) nil
             (agent-monitor-session-blocked-kind session) nil
             (agent-monitor-session-progress session) nil
@@ -613,7 +641,10 @@ the turn's prompt."
   "Return the detail text for SESSION."
   (concat
    (format "Status reported: %s\n"
-           (if (agent-monitor-session-reported session) "yes (OSC 7501)" "no"))
+           (cond ((agent-monitor-session-reported session) "yes (OSC 7501)")
+                 ((agent-monitor-session-estimated session)
+                  "no (estimated from transcript)")
+                 (t "no")))
    (pcase (agent-monitor-session-type session)
      ("claude" (agent-monitor-claude-detail session))
      ("codex" (agent-monitor-codex-detail session))

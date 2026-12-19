@@ -546,5 +546,130 @@ ANSWERS is an alist of (QUESTION-SYMBOL . ANSWER)."
           (should-not (assq :return log)))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+;;; --- Guessing Claude's state from its transcript ---
+
+(defun agent-monitor-data-test--entries (&rest lines)
+  "Return transcript LINES parsed as `agent-monitor-claude--read-tail' does."
+  (mapcar (lambda (line) (json-parse-string line :object-type 'alist)) lines))
+
+(defun agent-monitor-data-test--assistant (stop-reason &optional extra)
+  "Return an assistant line that stopped for STOP-REASON, with EXTRA fields."
+  (format "{\"type\":\"assistant\"%s,\"message\":{\"stop_reason\":%s,\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}"
+          (or extra "")
+          (if stop-reason (format "\"%s\"" stop-reason) "null")))
+
+(defun agent-monitor-data-test--user (text &optional extra)
+  "Return a user line saying TEXT, with EXTRA fields."
+  (format "{\"type\":\"user\"%s,\"message\":{\"content\":[{\"type\":\"text\",\"text\":%s}]}}"
+          (or extra "") (json-encode text)))
+
+(ert-deftest agent-monitor-data-test-claude-turn-state ()
+  (let ((prompt (agent-monitor-data-test--user "直して"))
+        (tool-use "{\"type\":\"assistant\",\"message\":{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\"}]}}")
+        (tool-result "{\"type\":\"user\",\"toolUseResult\":{},\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}")
+        (system "{\"type\":\"system\",\"subtype\":\"turn_duration\"}"))
+    (cl-flet ((state (&rest lines)
+                (agent-monitor-claude--turn-state
+                 (apply #'agent-monitor-data-test--entries lines))))
+      ;; Nothing to tell from.
+      (should-not (state))
+      (should-not (state system))
+      ;; The turn ended; records that are not messages do not count.
+      (dolist (reason '("end_turn" "stop_sequence" "max_tokens" "refusal"))
+        (should (equal (state prompt (agent-monitor-data-test--assistant reason) system)
+                       "idle")))
+      ;; Working: a prompt, a tool call (or a question, which is one),
+      ;; a tool result, text before a tool call.
+      (should (equal (state prompt) "busy"))
+      (should (equal (state prompt tool-use) "busy"))
+      (should (equal (state prompt tool-use tool-result) "busy"))
+      (should (equal (state prompt (agent-monitor-data-test--assistant nil)) "busy"))
+      ;; Interrupted by the user.
+      (should (equal (state prompt tool-use
+                            (agent-monitor-data-test--user
+                             "[Request interrupted by user for tool use]"))
+                     "idle"))
+      ;; A local command and its output start no turn.
+      (dolist (text '("<command-name>/clear</command-name>\n<command-message>clear</command-message>"
+                      "<local-command-stdout>Set model to m</local-command-stdout>"
+                      "<bash-input>ls</bash-input>"))
+        (should (equal (state (agent-monitor-data-test--user text)) "idle")))
+      ;; A slash command that sends a prompt (a skill) starts one.
+      (should (equal (state (agent-monitor-data-test--user
+                             "<command-message>review</command-message>\n<command-name>/review</command-name>"))
+                     "busy"))
+      ;; The summary after compaction.
+      (should (equal (state prompt (agent-monitor-data-test--user
+                                    "This session is being continued"
+                                    ",\"isCompactSummary\":true"))
+                     "idle"))
+      ;; Meta and subagent messages are skipped.
+      (should (equal (state (agent-monitor-data-test--assistant "end_turn")
+                            (agent-monitor-data-test--user
+                             "<local-command-caveat>x</local-command-caveat>"
+                             ",\"isMeta\":true"))
+                     "idle"))
+      (should (equal (state tool-result
+                            (agent-monitor-data-test--user "skill text" ",\"isMeta\":true"))
+                     "busy"))
+      (should (equal (state (agent-monitor-data-test--assistant "end_turn")
+                            (agent-monitor-data-test--assistant nil ",\"isSidechain\":true"))
+                     "idle")))))
+
+(ert-deftest agent-monitor-data-test-claude-estimated-status ()
+  (let* ((dir (make-temp-file "claude-config" t))
+         (agent-monitor-claude-config-dirs (list dir))
+         (agent-monitor-claude--enrich-cache (make-hash-table :test 'equal))
+         (cwd "/w/est")
+         (vt (generate-new-buffer "*vt-est*"))
+         (session (make-agent-monitor-session :type "claude" :pid 4242 :cwd cwd
+                                              :status "running" :vterm-buffer vt)))
+    (unwind-protect
+        (let ((file (agent-monitor-claude--transcript-path cwd "s1")))
+          (agent-monitor-data-test--write
+           (expand-file-name "sessions/4242.json" dir)
+           (format "{\"pid\":4242,\"sessionId\":\"s1\",\"cwd\":\"%s\"}" cwd))
+          ;; Before the first prompt: nothing to guess from.
+          (agent-monitor-data-reenrich session)
+          (should (equal (agent-monitor-session-status session) "running"))
+          (should-not (agent-monitor-session-estimated session))
+          (should (string-prefix-p "Status reported: no\n"
+                                   (agent-monitor-data--get-detail session)))
+          ;; A prompt: working, as a guess.
+          (agent-monitor-data-test--write file (concat (agent-monitor-data-test--user "直して") "\n"))
+          (agent-monitor-data-reenrich session)
+          (should (equal (agent-monitor-session-status session) "busy"))
+          (should (equal (agent-monitor-session-estimated session) "busy"))
+          (should-not (agent-monitor-session-reported session))
+          (should-not (agent-monitor-data-reported-p session))
+          (should (string-prefix-p "Status reported: no (estimated from transcript)\n"
+                                   (agent-monitor-data--get-detail session)))
+          ;; The turn ends: the stored guess stays until read again,
+          ;; which FRESH does now.
+          (with-temp-buffer
+            (insert (agent-monitor-data-test--assistant "end_turn") "\n")
+            (append-to-file (point-min) (point-max) file))
+          (set-file-times file (time-add nil 10))
+          (should (equal (agent-monitor-data-current-status session) "busy"))
+          (should (equal (agent-monitor-data-current-status session t) "idle"))
+          ;; A report wins over the guess.
+          (with-current-buffer vt
+            (setq agent-monitor-osc--root (list :state "blocked" :app "claude-code" :since 1.0)))
+          (agent-monitor-data-reenrich session)
+          (should (equal (agent-monitor-session-status session) "waiting"))
+          (should (agent-monitor-data-reported-p session))
+          (should (equal (agent-monitor-data-current-status session t) "waiting"))
+          (should (string-prefix-p "Status reported: yes (OSC 7501)\n"
+                                   (agent-monitor-data--get-detail session)))
+          ;; Once the report is gone, the guess is back.
+          (with-current-buffer vt (setq agent-monitor-osc--root nil))
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-status session) "idle"))
+          ;; Other agents are not guessed.
+          (should-not (agent-monitor-data-estimate-status
+                       (make-agent-monitor-session :type "codex" :cwd cwd))))
+      (kill-buffer vt)
+      (delete-directory dir t))))
+
 (provide 'agent-monitor-data-test)
 ;;; agent-monitor-data-test.el ends here

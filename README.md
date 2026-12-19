@@ -11,7 +11,7 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 ## Features
 
 - List the Claude Code, Codex, and agy sessions running in vterm or ghostel buffers
-- Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
+- Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet; for Claude, `IDLE?` / `BUSY?` guessed from its transcript instead), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
 - Show what the agent is doing (`Now:`) and Claude subagents
 - Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, last prompt, and the first line of its last reply)
 - Mark each card's agent with a Nerd Fonts icon, when a font has it
@@ -160,7 +160,11 @@ with `s`.
 You can write while the agent works, but the text is sent only while the
 agent's latest OSC 7501 report is `IDLE` or `DONE`; in any other state
 (`BUSY`, `ASKING`, `ERROR`, `RUNNING`) `C-c C-c` sends nothing and keeps
-the text, so it cannot land in a pending question. Text you left half
+the text, so it cannot land in a pending question. A Claude that has
+not reported (`IDLE?` / `BUSY?`, see
+[OSC 7501 status reports](#osc-7501-status-reports)) takes it when its
+transcript, read again as you send, says its turn ended; waiting for a
+permission or an answer reads as working, so the text is not sent then. Text you left half
 typed in the agent's own input box is not cleared and ends up in front of
 the prompt.
 
@@ -170,7 +174,20 @@ unsent when Enter arrives with its end. An ESC in the text is sent as
 `␛` (U+241B): `ESC [ 2 0 1 ~` would end the paste early and type the
 rest as keys. If the agent does not start working within 5 seconds, the
 echo area says the prompt may not have been submitted; nothing is sent
-again. This check needs `agent-monitor-osc-mode`.
+again. This check needs `agent-monitor-osc-mode`, and is not made for
+a slash command (text starting with `/`, as `/clear`), which starts no
+work, or for a Claude that has not reported; for that one the transcript
+is read again a few seconds later instead, so its card turns `BUSY?`.
+
+For a Claude session, a `/` at the start of the prompt completes Claude
+Code's slash commands through `completion-at-point` (Corfu shows them
+as soon as `/` is typed, with `corfu-auto`): `/quit`, `/clear`,
+`/usage`, `/btw`, and `/rename` by default. Set
+`agent-monitor-dashboard-prompt-commands` to the commands (without
+the slash) to offer. A command is sent like any prompt, so only to an
+`IDLE` or `DONE` agent, `/btw` included. The completion is added to the
+buffer's `completion-at-point-functions` after the mode hooks run, so
+it comes first even when a hook rebuilds the list.
 
 Each prompt sent is saved, newest first, in one history shared by all
 sessions and kept across restarts, in
@@ -203,10 +220,12 @@ Add keys through its hook, for example to paste dictated text with
 
 `C-c C-k` in the dashboard presses Esc in the terminal of the session at
 point, which stops a `BUSY` agent; for an `ASKING` one, it declines the
-permission or question. In other states it sends nothing: C-c is never
+permission or question. A Claude that has not reported counts as `BUSY`
+when its transcript, read again then, says it is working (`BUSY?`). In
+other states it sends nothing: C-c is never
 sent, since twice at an idle prompt it quits Claude Code. The echo area
 then says whether the agent stopped within 3 seconds (this needs
-`agent-monitor-osc-mode`). `C-c C-k` does the same in the reply buffer
+`agent-monitor-osc-mode`, and a report from the agent). `C-c C-k` does the same in the reply buffer
 and in the detail buffer, for the session they show.
 
 ### Notifications and unread marks
@@ -302,6 +321,11 @@ not update by itself); `q` kills the buffer and goes back. To read,
 `N` / `P` by heading, and `l` recenters; `?` lists all the keys (see
 [Keybindings](#keybindings)). These keys take precedence over those of
 `gfm-view-mode`.
+
+The buffer's `default-directory` is the session's working directory, so
+a relative path in the reply (such as `lisp/foo.el:22`) opens from there
+with `ffap` or `C-x C-f`; `ffap` opens the file, without going to the
+line.
 
 Past replies come from Claude's transcript and Codex's rollout file,
 read backward from the end 256 KB at a time
@@ -575,6 +599,10 @@ shows or hides them.
       (expand-file-name "agent-monitor-prompt-history.eld" user-emacs-directory))
 (setq agent-monitor-dashboard-prompt-history-length 100)
 
+;; Claude Code slash commands completed after a / that begins a prompt
+(setq agent-monitor-dashboard-prompt-commands
+      '("quit" "clear" "usage" "btw" "rename"))
+
 ;; States that send a notification, the function sending it (nil for
 ;; none), and the seconds a state must hold first
 (setq agent-monitor-notify-states '("blocked" "done" "error"))
@@ -632,7 +660,9 @@ Claude Code, Codex, and agy report their own state to the terminal with OSC 7501
 `error`, the reason for a block (`permission`, `question`, `auth`), a short
 message, and child records for subagents. In vterm, `agent-monitor-osc-mode`
 reads these reports from the output; ghostel reads them itself (see
-[ghostel](#ghostel) below). They are the only source of the status.
+[ghostel](#ghostel) below). They are the main source of the status;
+for a Claude that has not reported, the status is guessed from its
+transcript (see below).
 
 Claude Code and agy send nothing until the terminal answers their
 `ESC ] 7501 ; ?` probe, and they probe only once, at startup. vterm does not answer it, so once vterm is loaded the
@@ -641,7 +671,8 @@ records the reports. The output handed to vterm is not changed. Turn the mode
 on in your init file, as in [Installation](#installation), so every agent
 you start is covered. `M-x agent-monitor` also turns it on unless
 `agent-monitor-osc-enable` is nil, but a Claude or agy session started
-before that stays `RUNNING`.
+before that never reports: agy stays `RUNNING`, and Claude shows a
+status guessed from its transcript.
 
 What each agent sends (checked with Claude Code 2.1.330, Codex 0.170.0, and agy 1.5.25):
 
@@ -662,7 +693,22 @@ What each agent sends (checked with Claude Code 2.1.330, Codex 0.170.0, and agy 
 | `done` | `DONE` |
 | `idle` | `IDLE` |
 | `error` | `ERROR` |
-| (no report yet) | `RUNNING` |
+| (no report yet) | `RUNNING`; for Claude, `IDLE?` or `BUSY?` guessed from its transcript |
+
+Without a report, Claude's status is guessed from the newest user or
+assistant message of its transcript, skipping subagent and meta
+messages: `IDLE?` when it is an assistant message that ended its turn
+(`stop_reason` `end_turn`, `stop_sequence`, `max_tokens`, or `refusal`),
+the note that you interrupted the turn, the record of a local command
+such as `/clear` or `/model`, or the summary after compaction; `BUSY?`
+otherwise. Waiting for a permission or an answer cannot be told from
+the transcript and shows as `BUSY?`. The guess has no time in the state
+and sends no notification, and it follows the transcript only as often
+as the dashboard collects (`agent-monitor-refresh-interval`); the
+transcript is read for it with the rest of the card's data, so nothing
+more is read. The detail view (`D`) says
+`Status reported: no (estimated from transcript)`. A report, once one
+arrives, always wins over the guess.
 
 `DONE` means the agent finished a turn and nothing has happened since. It
 stays until the agent reports another state: your next prompt makes it

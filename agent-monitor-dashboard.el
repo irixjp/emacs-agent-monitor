@@ -232,6 +232,19 @@ keymap.")
    ((equal status "error") "ERROR")
    (t (upcase (or status "?")))))
 
+(defun agent-monitor-dashboard--status-name (status &optional estimated)
+  "Return display text for STATUS, with a question mark if ESTIMATED.
+ESTIMATED non-nil means STATUS is guessed from the agent's data, as no
+OSC 7501 report sets it."
+  (concat (agent-monitor-dashboard--status-text status) (if estimated "?" "")))
+
+(defun agent-monitor-dashboard--estimated-p (session)
+  "Return non-nil if SESSION's status, as last drawn, is a guess.
+That is, no OSC 7501 report set it, and the agent's data gave it."
+  (and (not (agent-monitor-session-reported session))
+       (agent-monitor-session-estimated session)
+       t))
+
 (defun agent-monitor-dashboard--status-face (status)
   "Return the face for STATUS string."
   (cond
@@ -272,20 +285,23 @@ status last."
           (format "%d:%02d:%02d" h m s)
         (format "%d:%02d" m s)))))
 
-(defun agent-monitor-dashboard--status-label (status since &optional progress)
+(defun agent-monitor-dashboard--status-label (status since &optional progress estimated)
   "Return \"[STATUS PROGRESS% ELAPSED]\" text for STATUS that began at SINCE.
-PROGRESS, a percentage, is left out when nil."
+PROGRESS, a percentage, is left out when nil.  With ESTIMATED non-nil,
+STATUS is a guess, shown with a question mark."
   (let ((elapsed (agent-monitor-dashboard--format-elapsed since)))
-    (format "[%s%s%s]" (agent-monitor-dashboard--status-text status)
+    (format "[%s%s%s]" (agent-monitor-dashboard--status-name status estimated)
             (if progress (format " %d%%" progress) "")
             (if elapsed (concat " " elapsed) ""))))
 
-(defun agent-monitor-dashboard--label-string (status since face &optional progress)
+(defun agent-monitor-dashboard--label-string (status since face &optional progress estimated)
   "Return the status label for STATUS that began at SINCE, shown in FACE.
-PROGRESS is the percentage done, or nil.  A label with an elapsed time
+PROGRESS is the percentage done, or nil.  ESTIMATED non-nil marks STATUS
+as a guess; a guessed status has no SINCE.  A label with an elapsed time
 carries SINCE, STATUS, and PROGRESS as text properties so
 `agent-monitor-dashboard--update-elapsed' can rewrite it in place."
-  (let ((label (propertize (agent-monitor-dashboard--status-label status since progress)
+  (let ((label (propertize (agent-monitor-dashboard--status-label
+                            status since progress estimated)
                            'face face)))
     (when since
       (add-text-properties 0 (length label)
@@ -503,7 +519,8 @@ its reply take a few lines each."
                   ""))
           (label (agent-monitor-dashboard--label-string
                   status (agent-monitor-session-state-since session) status-face
-                  (agent-monitor-session-progress session)))
+                  (agent-monitor-session-progress session)
+                  (agent-monitor-dashboard--estimated-p session)))
           (type (or (agent-monitor-session-type session) ""))
           (icon (let ((icon (agent-monitor-dashboard--type-icon
                              (agent-monitor-session-type session))))
@@ -903,15 +920,19 @@ behave like `switch-to-buffer-other-window'."
 In other states typed text could land in a pending question.")
 
 (defun agent-monitor-dashboard--prompt-refusal (session)
-  "Return why SESSION cannot take a prompt now, or nil if it can."
+  "Return why SESSION cannot take a prompt now, or nil if it can.
+Without an OSC 7501 report, the status is guessed from the agent's data
+read now (see `agent-monitor-data-current-status')."
   (let ((buf (and session (agent-monitor-session-vterm-buffer session))))
     (cond
      ((not session) "No session at point")
      ((not (buffer-live-p buf)) "No terminal buffer linked to this session")
-     (t (let ((status (agent-monitor-data-current-status session)))
+     (t (let ((status (agent-monitor-data-current-status session t)))
           (unless (member status agent-monitor-dashboard--prompt-ready-statuses)
             (format "Not sent: the agent is %s (only IDLE or DONE takes a prompt)"
-                    (upcase status))))))))
+                    (agent-monitor-dashboard--status-name
+                     status (and (not (agent-monitor-data-reported-p session))
+                                 (not (equal status "running")))))))))))
 
 (defvar-local agent-monitor-dashboard--prompt-session nil
   "Session the current prompt buffer sends to.")
@@ -935,12 +956,14 @@ A list of (COMMANDS . DESCRIPTION), with keys looked up in
 
 (defun agent-monitor-dashboard--prompt-target ()
   "Return the tab line of the current prompt buffer: where it sends to."
-  (let ((session agent-monitor-dashboard--prompt-session))
+  (let* ((session agent-monitor-dashboard--prompt-session)
+         (status (agent-monitor-data-current-status session)))
     (format " To %s %s [%s]"
             (agent-monitor-session-type session)
             (abbreviate-file-name (or (agent-monitor-session-cwd session) "?"))
-            (agent-monitor-dashboard--status-text
-             (agent-monitor-data-current-status session)))))
+            (agent-monitor-dashboard--status-name
+             status (and (not (agent-monitor-data-reported-p session))
+                         (not (equal status "running")))))))
 
 (defun agent-monitor-dashboard--prompt-header ()
   "Return the header line of the current prompt buffer: its keys."
@@ -962,7 +985,11 @@ reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
                   (format "*agent-monitor-prompt: %s*" (buffer-name vt)))))
         (with-current-buffer buf
           (unless (derived-mode-p 'agent-monitor-prompt-mode)
-            (agent-monitor-prompt-mode))
+            (agent-monitor-prompt-mode)
+            ;; Added after the mode hooks, so a hook that rebuilds the
+            ;; list (as one that merges it with cape) leaves it first.
+            (add-hook 'completion-at-point-functions
+                      #'agent-monitor-dashboard--prompt-command-capf nil t))
           (setq agent-monitor-dashboard--prompt-session session
                 agent-monitor-dashboard--prompt-return return))
         (pop-to-buffer buf '((display-buffer-below-selected)
@@ -974,6 +1001,42 @@ reopening it.  RETURN is stored as `agent-monitor-dashboard--prompt-return'."
   (interactive)
   (agent-monitor-dashboard--open-prompt
    (agent-monitor-dashboard--session-at-point)))
+
+;;; --- Completing slash commands ---
+
+(defcustom agent-monitor-dashboard-prompt-commands
+  '("quit" "clear" "usage" "btw" "rename")
+  "Claude Code slash commands completed at the start of a prompt.
+Each is a command name without its slash.  In the prompt buffer of a
+Claude session, a / that begins the prompt offers them, through
+`completion-at-point' (and so in Corfu as soon as / is typed)."
+  :type '(repeat string)
+  :group 'agent-monitor)
+
+(defun agent-monitor-dashboard--prompt-command-capf ()
+  "Complete a slash command that begins the prompt of a Claude session.
+A member of `completion-at-point-functions' in the prompt buffer; the
+commands are `agent-monitor-dashboard-prompt-commands'.  Not exclusive,
+so other completion goes on where no command matches."
+  (let ((session agent-monitor-dashboard--prompt-session)
+        (chars "[:alnum:]_:-"))
+    (when (and session
+               (equal (agent-monitor-session-type session) "claude")
+               agent-monitor-dashboard-prompt-commands)
+      (save-excursion
+        (let ((end (save-excursion (skip-chars-forward chars) (point))))
+          (skip-chars-backward chars)
+          (when (eq (char-before) ?/)
+            (let ((beg (1- (point))))
+              (goto-char beg)
+              (skip-chars-backward " \t\n")
+              (when (bobp)
+                (list beg end
+                      (mapcar (lambda (command) (concat "/" command))
+                              agent-monitor-dashboard-prompt-commands)
+                      :exclusive 'no
+                      ;; Corfu would otherwise wait for more than the /.
+                      :company-prefix-length t)))))))))
 
 ;;; --- Prompt history ---
 
@@ -1147,8 +1210,9 @@ which runs the watchers."
 (defun agent-monitor-interrupt ()
   "Press Esc in the terminal of the session at point to stop its agent.
 Only a BUSY or ASKING agent is sent Esc; for an ASKING one, Esc
-declines what it asks.  C-c is never sent: twice at an idle prompt,
-it quits Claude Code."
+declines what it asks.  Without an OSC 7501 report, a Claude whose
+transcript says it is working counts as BUSY.  C-c is never sent:
+twice at an idle prompt, it quits Claude Code."
   (interactive)
   (let* ((session (agent-monitor-dashboard--session-at-point))
          (buf (and session (agent-monitor-session-vterm-buffer session))))
@@ -1156,13 +1220,18 @@ it quits Claude Code."
      ((not session) (message "No session at point"))
      ((not (buffer-live-p buf)) (message "No terminal buffer linked to this session"))
      (t
-      (let ((status (agent-monitor-data-current-status session)))
+      (let ((status (agent-monitor-data-current-status session t))
+            (reported (agent-monitor-data-reported-p session)))
         (if (not (member status '("busy" "waiting")))
             (message "Not interrupted: the agent is %s (only BUSY or ASKING)"
-                     (agent-monitor-dashboard--status-text status))
+                     (agent-monitor-dashboard--status-name
+                      status (and (not reported) (not (equal status "running")))))
           (agent-monitor-data-send-escape buf)
           (message "Sent Esc to %s" (buffer-name buf))
-          (when agent-monitor-osc-mode
+          (unless reported
+            (agent-monitor-dashboard--schedule-recheck session))
+          ;; Only a report shows the agent stopping.
+          (when (and agent-monitor-osc-mode reported)
             (agent-monitor-notify-watch
              buf agent-monitor-dashboard--interrupt-timeout
              (lambda (state) (not (member state '("working" "blocked"))))
@@ -1176,8 +1245,9 @@ it quits Claude Code."
 
 (defun agent-monitor-prompt-send ()
   "Send the prompt buffer's text to its agent, then close the buffer.
-Only an agent that last reported IDLE or DONE over OSC 7501 takes it;
-otherwise nothing is sent and the text stays.  The text is pasted
+Only an agent that last reported IDLE or DONE over OSC 7501 takes it,
+or, without a report, a Claude whose transcript, read now, says its
+turn ended; otherwise nothing is sent and the text stays.  The text is pasted
 \(bracketed paste), so its newlines stay in the prompt, then Enter is
 sent.  The text sent is saved in `agent-monitor-dashboard-prompt-history-file'."
   (interactive)
@@ -1190,10 +1260,16 @@ sent.  The text sent is saved in `agent-monitor-dashboard-prompt-history-file'."
      (refusal (message "%s" refusal))
      (t
       (let ((vt (agent-monitor-session-vterm-buffer session))
-            (return agent-monitor-dashboard--prompt-return))
+            (return agent-monitor-dashboard--prompt-return)
+            (reported (agent-monitor-data-reported-p session)))
         (agent-monitor-data-send vt text t)
         (agent-monitor-dashboard--prompt-history-add text)
-        (agent-monitor-dashboard--watch-submit vt)
+        (cond
+         ;; Without a report, the transcript shows the prompt taken.
+         ((not reported) (agent-monitor-dashboard--schedule-recheck session))
+         ;; A slash command such as /clear starts no work to watch for.
+         ((not (string-prefix-p "/" text))
+          (agent-monitor-dashboard--watch-submit vt)))
         (quit-window t)
         (when (and return
                    (window-live-p (car return))
@@ -1522,7 +1598,8 @@ window."
      sep-width agent-monitor-dashboard-reply-keybinding-hint
      agent-monitor-reply-keys-mode-map)
     (insert (agent-monitor-dashboard--label-string
-             status nil (agent-monitor-dashboard--status-face status))
+             status nil (agent-monitor-dashboard--status-face status) nil
+             (agent-monitor-dashboard--estimated-p session))
             " "
             (propertize (or (agent-monitor-session-type session) "")
                         'face 'agent-monitor-label)
@@ -1650,6 +1727,8 @@ with its markup hidden; otherwise `agent-monitor-reply-mode'."
 
 (defun agent-monitor-show-reply ()
   "Show the full last reply of the session at point, in the same window.
+The buffer's `default-directory' is the session's working directory, so
+a relative path in the reply opens from there (as with `ffap').
 A DONE session's unread mark goes: the reply is what it finished with.
 An ASKING or ERROR session's mark stays, since the reply does not show
 what it asks or what failed."
@@ -1660,6 +1739,10 @@ what it asks or what failed."
       (let ((buf (get-buffer-create agent-monitor-dashboard--reply-buffer-name)))
         (with-current-buffer buf
           (agent-monitor-dashboard--reply-major-mode)
+          ;; Paths in the reply are relative to where the agent works.
+          (let ((dir (agent-monitor-session-cwd session)))
+            (when (and dir (file-directory-p dir))
+              (setq default-directory (file-name-as-directory dir))))
           (buffer-disable-undo)
           (agent-monitor-reply-keys-mode 1)
           (add-hook 'window-configuration-change-hook
