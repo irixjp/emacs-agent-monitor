@@ -13,7 +13,7 @@ For each agent it shows the state the agent reports (`ASKING` / `IDLE` / `BUSY` 
 - List the Claude Code, Codex, and agy sessions running in vterm or ghostel buffers
 - Status display: `ASKING` (waiting for user response), `DONE` (finished a turn you have not acted on), `IDLE` (waiting for prompt), `BUSY` (working), `ERROR`, `RUNNING` (no status reported yet), with time spent in the state and, when the agent reports it, the percentage done (`[BUSY 40% 1:23]`)
 - Show what the agent is doing (`Now:`) and Claude subagents
-- Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, and last prompt)
+- Show session title, model name, tokens in the context window (`Context: 84.6K`), working directory, last prompt, and last reply (agy: title, working directory, last prompt, and the first line of its last reply)
 - Mark each card's agent with a Nerd Fonts icon, when a font has it
 - Jump to the corresponding terminal buffer with `RET` / `o`
 - A desktop notification and an unread mark (`●`) when an agent asks, finishes, or fails while you are not looking at its buffer
@@ -280,9 +280,11 @@ buffer, which `o` opens). An interrupted
 turn shows the last text written before the interruption, and the output
 of a local command such as `/model` is not a turn. The header shows
 when the reply was written (or, before any, when the prompt was sent),
-in local time, as `2026-12-09 11:44`. agy has no reply on
-record; if a card's reply is shown while the agent is not `DONE`, it is
-from the previous turn, and the buffer says so.
+in local time, as `2026-12-09 11:44`. For agy the reply is the first
+line of it, the only part agy reports (over OSC 7501, when it finishes
+a turn), and the buffer says so. If a card's reply is shown while the
+agent is `BUSY`, `ASKING`, or `ERROR`, it is from the previous turn, and
+the buffer says so.
 
 In that buffer, listed at its top, `s` writes a prompt to the same agent,
 as in the dashboard, and the reply buffer is killed, going back to the
@@ -601,8 +603,8 @@ agy's data directory is `agent-monitor-agy-dirs` (default
 |---|---|
 | Which agents run, and in which terminal | One `ps`: every `claude` / `codex` / `agy` process whose ancestor is the shell of a live vterm or ghostel buffer. Agents in other terminals are not listed, nor is `agy` run in print mode (`-p`, `--print`, `--prompt`). |
 | Working directory | `lsof`. For Claude, the `cwd` in `sessions/<pid>.json` in its config dir takes precedence once the file exists. |
-| Status, Claude's `Now:`, subagents | OSC 7501 reports the agent sends to the terminal |
-| Title, model, last prompt, last reply | Claude: the JSONL transcript. Codex: `state_5.sqlite` and `thread_history_1.sqlite` (opened read-only), and the rollout file. agy: title from `conversation_summaries.db` (opened read-only), last prompt from `history.jsonl`; no model or reply (agy stores them only in protobuf blobs). |
+| Status, Claude's and agy's `Now:`, subagents, agy's title and reply | OSC 7501 reports the agent sends to the terminal |
+| Title, model, last prompt, last reply | Claude: the JSONL transcript. Codex: `state_5.sqlite` and `thread_history_1.sqlite` (opened read-only), and the rollout file. agy: title from `conversation_summaries.db` (opened read-only) until agy reports one over OSC 7501, last prompt from `history.jsonl`, and the first line of the last reply from the message of its OSC 7501 `done` report; no model (agy stores it, and the whole reply, only in protobuf blobs). |
 | Tokens in the context window | Claude: the `usage` of the newest assistant message in the transcript (input, cache-write, and cache-read tokens). Codex: `last_token_usage.total_tokens` of the newest `token_count` event in the rollout file. agy: none. |
 | Codex's `Now:` | The record written by `hooks/codex-activity.sh` (optional) |
 
@@ -618,8 +620,10 @@ session name from `sessions/<pid>.json` and no model or prompt.
 agy's conversation is the newest one in the agent's working directory
 that was updated after that `agy` process started, so a conversation of
 an earlier agy in the same directory is never shown. Until the first
-prompt the card shows the directory name. Two agy sessions in the same
-directory both show the newest conversation.
+prompt the card shows the directory name. Once agy reports the
+conversation title over OSC 7501, the card shows that title, which
+belongs to the terminal it came from. Two agy sessions in the same
+directory both show the newest conversation's prompt.
 
 ### OSC 7501 status reports
 
@@ -648,6 +652,8 @@ What each agent sends (checked with Claude Code 2.1.330, Codex 0.170.0, and agy 
 | Subagents | one child record each, shown under the session | none | not checked |
 | Progress (`[BUSY 40% …]`) | while `BUSY` or `ASKING` with a task list: the share of its tasks completed (read from the code of 2.1.337) | none (0.174.0) | not checked |
 | After Esc / a denied permission | `idle` right away | `idle` right away | not checked |
+| Title (Claude Code 2.1.353, Codex 0.178.0, agy 1.5.32) | none (it sets it as the terminal title, OSC 0) | none | the conversation title, from the report after it is made; shown as the card's title |
+| Message on `done` (Claude Code 2.1.353, Codex 0.178.0, agy 1.5.32) | none | none | the first line of its reply; shown as the card's `Reply:`, not as `Now:` |
 
 | OSC 7501 state | Dashboard |
 |---|---|

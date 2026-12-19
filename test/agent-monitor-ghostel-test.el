@@ -139,6 +139,89 @@
       (agent-monitor-data-apply-osc claude)
       (should (equal (agent-monitor-session-status claude) "idle")))))
 
+(ert-deftest agent-monitor-ghostel-test-apply-osc-title ()
+  ;; agy reports its conversation title on the root record, as recorded
+  ;; with agy 1.5.32.
+  (agent-monitor-ghostel-test--with-buffer buf
+    (let ((agy (make-agent-monitor-session :type "agy" :vterm-buffer buf
+                                           :title "from the database")))
+      ;; No title reported yet: the title read from the data stays.
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set "" '(:state working :app "antigravity")))
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-title agy) "from the database"))
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set
+         "" '(:state working :app "antigravity" :title "Print Integers")))
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-title agy) "Print Integers"))
+      ;; A later report without a title keeps it, and so does the data
+      ;; read again before the report is applied.
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set "" '(:state idle :app "antigravity")))
+      (setf (agent-monitor-session-title agy) "from the database")
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-title agy) "Print Integers")))))
+
+(ert-deftest agent-monitor-ghostel-test-apply-osc-agy-reply ()
+  ;; agy reports the first line of its reply on `done', as recorded with
+  ;; agy 1.5.32; ghostel turns `done' into `idle' without the message.
+  (agent-monitor-ghostel-test--with-buffer buf
+    (let ((agy (make-agent-monitor-session :type "agy" :vterm-buffer buf)))
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set
+         "" '(:state blocked :kind auth :app "antigravity" :msg "Sign in required")))
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-activity agy) "Sign in required"))
+      (should-not (agent-monitor-session-last-reply agy))
+      ;; done: the message is the reply, not what agy is doing.
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set
+         "" '(:state done :app "antigravity" :title "t" :msg "1")))
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-last-reply agy) "1"))
+      (should-not (agent-monitor-session-activity agy))
+      ;; ghostel's acknowledgement: idle with only the app and the title.
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set
+         "" '(:state idle :app "antigravity" :title "t")))
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-status agy) "idle"))
+      (should (equal (agent-monitor-session-last-reply agy) "1"))
+      ;; A new session object, as after a full collection, gets it too.
+      (let ((fresh (make-agent-monitor-session :type "agy" :vterm-buffer buf)))
+        (agent-monitor-data-apply-osc fresh)
+        (should (equal (agent-monitor-session-last-reply fresh) "1")))
+      ;; The next turn's done replaces it.
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set "" '(:state working :app "antigravity"))
+        (agent-monitor-ghostel-test--set "" '(:state done :app "antigravity" :msg "ok")))
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-last-reply agy) "ok")))))
+
+(ert-deftest agent-monitor-ghostel-test-apply-osc-claude-done-msg ()
+  ;; For other agents a message on done stays what they report.
+  (agent-monitor-ghostel-test--with-buffer buf
+    (let ((claude (make-agent-monitor-session :type "claude" :vterm-buffer buf
+                                              :last-reply "from the transcript")))
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set
+         "" '(:state done :app "claude-code" :msg "finished")))
+      (agent-monitor-data-apply-osc claude)
+      (should (equal (agent-monitor-session-activity claude) "finished"))
+      (should (equal (agent-monitor-session-last-reply claude) "from the transcript")))))
+
+(ert-deftest agent-monitor-ghostel-test-apply-osc-title-other-app ()
+  (agent-monitor-ghostel-test--with-buffer buf
+    (let ((agy (make-agent-monitor-session :type "agy" :vterm-buffer buf
+                                           :title "from the database")))
+      ;; A title from another agent's report does not apply.
+      (with-current-buffer buf
+        (agent-monitor-ghostel-test--set
+         "" '(:state working :app "claude-code" :title "not agy's")))
+      (agent-monitor-data-apply-osc agy)
+      (should (equal (agent-monitor-session-title agy) "from the database")))))
+
 ;;; --- Mode ---
 
 (ert-deftest agent-monitor-ghostel-test-mode-waits-for-ghostel ()

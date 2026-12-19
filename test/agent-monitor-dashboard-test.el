@@ -972,6 +972,25 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
              (agent-monitor-dashboard-test--reply-text
               (make-agent-monitor-session :type "claude" :status "busy"
                                           :last-reply reply))))
+    ;; IDLE counts as finished: ghostel turns DONE into IDLE.
+    (should-not (string-match-p
+                 "previous turn"
+                 (agent-monitor-dashboard-test--reply-text
+                  (make-agent-monitor-session :type "claude" :status "idle"
+                                              :last-reply reply))))
+    ;; agy's reply is the first line it reports, and the buffer says so.
+    (let ((text (agent-monitor-dashboard-test--reply-text
+                 (make-agent-monitor-session :type "agy" :status "idle"
+                                             :last-prompt "数えて" :last-reply "1"))))
+      (should (string-match-p
+               "^Prompt: 数えて\n(Only the first line: agy reports no more of its reply.)\n\n1\n"
+               text))
+      (should-not (string-match-p "previous turn" text)))
+    (should-not (string-match-p
+                 "Only the first line"
+                 (agent-monitor-dashboard-test--reply-text
+                  (make-agent-monitor-session :type "claude" :status "done"
+                                              :last-reply reply))))
     ;; A turn from the history is shown as it is, whatever the state.
     (dolist (status '("busy" "blocked" "done"))
       (with-temp-buffer

@@ -1549,12 +1549,18 @@ window."
                  activity (not (string-empty-p activity)))
         (insert (propertize "Now: " 'face 'agent-monitor-label) activity "\n")))
     ;; Without a history, the reply is the card's, from the last
-    ;; finished turn.
-    (when (and reply (not (string-empty-p reply)) (null turn)
-               (not (equal status "done")))
-      (insert (propertize "(From the previous turn; the agent has not finished this one.)"
-                          'face 'agent-monitor-label)
-              "\n"))
+    ;; finished turn.  IDLE counts as finished: ghostel turns DONE into
+    ;; IDLE once the buffer is seen.
+    (when (and reply (not (string-empty-p reply)) (null turn))
+      (when (member status '("busy" "waiting" "error"))
+        (insert (propertize "(From the previous turn; the agent has not finished this one.)"
+                            'face 'agent-monitor-label)
+                "\n"))
+      (when (agent-monitor-data-osc-reply-p session)
+        (insert (propertize (format "(Only the first line: %s reports no more of its reply.)"
+                                    (agent-monitor-session-type session))
+                            'face 'agent-monitor-label)
+                "\n")))
     (insert "\n")
     (agent-monitor-dashboard--keep-faces start (point))
     (if (or (null reply) (string-empty-p reply))

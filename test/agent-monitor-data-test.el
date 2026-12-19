@@ -176,6 +176,52 @@
           (should-not (agent-monitor-session-progress session)))
       (kill-buffer vt))))
 
+(ert-deftest agent-monitor-data-test-apply-osc-title-vterm ()
+  (let ((vt (generate-new-buffer "*vt-title*")))
+    (unwind-protect
+        (let ((session (make-agent-monitor-session :type "agy" :pid 1 :status "running"
+                                                   :vterm-buffer vt
+                                                   :title "from the database")))
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report
+             (cdr (agent-monitor-osc-parse-body
+                   (concat "state=working:app=antigravity:title="
+                           (base64-encode-string "Print Integers"))))))
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-title session) "Print Integers"))
+          ;; The record keeps the title through a report without one.
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report '(:id nil :state "idle" :app "antigravity")))
+          (setf (agent-monitor-session-title session) "from the database")
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-title session) "Print Integers")))
+      (kill-buffer vt))))
+
+(ert-deftest agent-monitor-data-test-apply-osc-agy-reply-vterm ()
+  (let ((vt (generate-new-buffer "*vt-agy-reply*")))
+    (unwind-protect
+        (let ((session (make-agent-monitor-session :type "agy" :pid 1 :status "running"
+                                                   :vterm-buffer vt)))
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report
+             (cdr (agent-monitor-osc-parse-body
+                   (concat "state=done:app=antigravity:msg="
+                           (base64-encode-string "ok"))))))
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-last-reply session) "ok"))
+          (should-not (agent-monitor-session-activity session))
+          ;; Kept through the idle report that follows.
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report '(:id nil :state "idle" :app "antigravity")))
+          (agent-monitor-data-apply-osc session)
+          (should (equal (agent-monitor-session-last-reply session) "ok"))
+          ;; A done without a message has no reply.
+          (with-current-buffer vt
+            (agent-monitor-osc--apply-report '(:id nil :state "done" :app "antigravity")))
+          (agent-monitor-data-apply-osc session)
+          (should-not (agent-monitor-session-last-reply session)))
+      (kill-buffer vt))))
+
 (ert-deftest agent-monitor-data-test-recheck-redraws-on-new-data ()
   (let ((dash (get-buffer-create "*agent-monitor*"))
         (session (make-agent-monitor-session :type "claude" :pid 1 :status "running"

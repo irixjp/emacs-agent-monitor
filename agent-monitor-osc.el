@@ -77,7 +77,9 @@
   "Unfinished OSC 7501 bytes carried over from the previous chunk.")
 
 (defvar-local agent-monitor-osc--root nil
-  "Plist of the program's own record: :state :kind :msg :title :app :since.")
+  "Plist of the program's own record: :state :kind :msg :title :app :since.
+Also :done-msg, the message of the newest `done' report, kept through
+the reports after it.")
 
 (defvar-local agent-monitor-osc--children nil
   "Alist (ID . PLIST) of child records in arrival order.")
@@ -86,8 +88,9 @@
   "Alist (ID . PLIST) about the records of a ghostel buffer, in arrival order.
 ID is \"\" for the root.  PLIST has :state (a symbol) and :since, the
 time the record entered that state, :app and :title, the last ones the
-record carried, and :stale, non-nil for a child left behind when the
-root went idle.")
+record carried, :done-msg, the message of its newest `done' report
+\(ghostel drops it when it turns `done' into `idle'), and :stale,
+non-nil for a child left behind when the root went idle.")
 
 ;;; --- Parsing ---
 
@@ -188,12 +191,14 @@ PLIST has :id (nil for the root record) :state and, when present,
 (defun agent-monitor-osc--record (report old now)
   "Build a record from REPORT, keeping OLD's :since while the state holds.
 NOW is the time of the report."
-  (let ((state (plist-get report :state)))
+  (let ((state (plist-get report :state))
+        (msg (agent-monitor-osc-display-text (plist-get report :msg))))
     (list :state state
           :kind (plist-get report :kind)
           :progress (plist-get report :progress)
           :app (or (plist-get report :app) (plist-get old :app))
-          :msg (agent-monitor-osc-display-text (plist-get report :msg))
+          :msg msg
+          :done-msg (if (equal state "done") msg (plist-get old :done-msg))
           :title (or (agent-monitor-osc-display-text (plist-get report :title))
                      (plist-get old :title))
           :since (if (and old (equal (plist-get old :state) state))
@@ -315,7 +320,10 @@ record was removed."
                           (float-time)))
                  (entry (list :state state :since since
                               :app (or (plist-get new :app) (plist-get memo :app))
-                              :title (or (plist-get new :title) (plist-get memo :title)))))
+                              :title (or (plist-get new :title) (plist-get memo :title))
+                              :done-msg (if (eq state 'done)
+                                            (plist-get new :msg)
+                                          (plist-get memo :done-msg)))))
             (if cell
                 (setcdr cell entry)
               (setq agent-monitor-osc--ghostel-memo
@@ -339,6 +347,12 @@ MEMO is what `agent-monitor-osc--ghostel-change' remembered about it."
           :progress (plist-get record :progress)
           :app (or (plist-get record :app) (plist-get memo :app))
           :msg (agent-monitor-osc-display-text (plist-get record :msg))
+          ;; A done record carries its message itself, also before the
+          ;; change function has seen it.
+          :done-msg (agent-monitor-osc-display-text
+                     (if (eq state 'done)
+                         (plist-get record :msg)
+                       (plist-get memo :done-msg)))
           :title (agent-monitor-osc-display-text
                   (or (plist-get record :title) (plist-get memo :title)))
           :since (and (eq (plist-get memo :state) state)

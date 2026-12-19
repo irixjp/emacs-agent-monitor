@@ -405,16 +405,39 @@ dashboard last drew SESSION.  \"running\" when there is no report."
   (agent-monitor-data-osc-status
    (plist-get (agent-monitor-data--osc-root session) :state)))
 
+(defconst agent-monitor-data--osc-reply-types '("agy")
+  "Session types whose message on a `done' report is their reply.
+agy sends the first line of its reply there (checked with agy 1.5.32),
+and keeps the reply itself where it cannot be read.")
+
+(defun agent-monitor-data-osc-reply-p (session)
+  "Return non-nil if SESSION's last reply is the one its agent reports.
+That reply is only its first line; see `agent-monitor-data--osc-reply-types'."
+  (member (agent-monitor-session-type session) agent-monitor-data--osc-reply-types))
+
 (defun agent-monitor-data-apply-osc (session)
   "Set SESSION's status from the OSC 7501 report of its terminal buffer.
 Applied only when the reporting app matches the session type, so a
 buffer that switched agents, or a crashed agent that never cleared its
 record, cannot leak a stale state.  Without a report the status is
-\"running\".  Safe to call repeatedly."
+\"running\".  A title in the report (agy sends its conversation title)
+replaces the one read from the agent's data: it belongs to this
+terminal, and arrives as soon as the agent has it.  For an agent whose
+reply is reported (`agent-monitor-data-osc-reply-p'), the message of
+its newest `done' report is the last reply, and not what it is doing.
+Safe to call repeatedly."
   (let* ((buf (agent-monitor-session-vterm-buffer session))
-         (root (agent-monitor-data--osc-root session)))
+         (root (agent-monitor-data--osc-root session))
+         (osc-reply (agent-monitor-data-osc-reply-p session)))
+    (when osc-reply
+      (setf (agent-monitor-session-last-reply session) (plist-get root :done-msg)))
     (if root
-        (let ((status (agent-monitor-data-osc-status (plist-get root :state))))
+        (let ((status (agent-monitor-data-osc-status (plist-get root :state)))
+              (title (plist-get root :title))
+              (msg (unless (and osc-reply (equal (plist-get root :state) "done"))
+                     (plist-get root :msg))))
+          (when (and title (not (string-empty-p title)))
+            (setf (agent-monitor-session-title session) title))
           (setf (agent-monitor-session-status session) status
                 (agent-monitor-session-blocked-kind session) (plist-get root :kind)
                 (agent-monitor-session-progress session) (plist-get root :progress)
@@ -422,7 +445,7 @@ record, cannot leak a stale state.  Without a report the status is
                 (agent-monitor-session-children session) (agent-monitor-osc-children buf)
                 (agent-monitor-session-reported session) t
                 (agent-monitor-session-activity session)
-                (or (plist-get root :msg)
+                (or msg
                     (and (member status '("busy" "waiting"))
                          (agent-monitor-data--activity session)))))
       (setf (agent-monitor-session-status session) "running"
