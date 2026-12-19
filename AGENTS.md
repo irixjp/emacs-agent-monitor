@@ -1,6 +1,7 @@
 # AGENTS.md
 
-agent-monitor は、vterm で動く AI コーディングエージェント（Claude Code、Codex）の状態を 1 つのダッシュボードにまとめる Emacs パッケージです。
+agent-monitor は、ghostel と vterm で動く AI コーディングエージェント（Claude Code、Codex、agy）の状態を 1 つのダッシュボードにまとめる Emacs パッケージです。
+ghostel を主、vterm を従の実装として扱います。
 情報の集め方は README.md の「How it works」、ファイル構成は「Architecture」を参照してください。
 
 メンテナーは、このリポジトリを `load-path` に入れて、日常的に使っている Emacs から直接読み込んでいます。
@@ -9,9 +10,21 @@ agent-monitor は、vterm で動く AI コーディングエージェント（Cl
 
 ## 1. 起動中の Emacs に影響を与えない
 
-- Emacs は必ず別プロセスとして起動する。テストとバイトコンパイルは `emacs -Q --batch` で行う。
+起動中の Emacs（メンテナーが使っている Emacs。以下「本体」）とは別のプロセスの Emacs は、次の 2 つのほかは起動しない。
+
+- ERT とバイトコンパイルの `emacs -Q --batch`（4 章）
   - `-Q` を省かない。省くとユーザーの init が読まれ、`server-start` や各種タイマーが動き、本物の設定ディレクトリにも触れる。
-- `emacsclient` やサーバー経由で、起動中の Emacs にコードを評価させない。起動中の Emacs への反映は、ユーザーが行う（6 章）。
+- 4 章の sandbox（GUI 版 Emacs）
+
+次は実行しない。
+
+- `open -a Emacs`
+- `--batch` の無い `emacs` と `/Applications/Emacs.app/Contents/MacOS/Emacs`（sandbox のスクリプトを除く）
+- `emacs --daemon`
+- `emacsclient -c`、`emacsclient -t`、`emacsclient --create-frame`
+- `-s` の無い `emacsclient`。本体につながる。
+
+本体にコードを評価させない。本体への反映は、ユーザーが行う（6 章）。
 - `.elc` をリポジトリに残さない。
   - `load-prefer-newer` の既定値は nil なので、古い `.elc` が残ると、メンテナーの Emacs はそちらを読み込む。
   - `.gitignore` に入っているため、`git status` には出ない。
@@ -24,11 +37,9 @@ agent-monitor は、vterm で動く AI コーディングエージェント（Cl
     ```
 
 - 本物のエージェントのデータに書き込まない。
-  - 対象は `~/.claude*`、`~/.codex*`（`hooks.json` を含む）、`~/.cursor`、`~/.local/share/opencode`、`~/.emacs.d` など。
+  - 対象は `~/.claude*`、`~/.codex*`（`hooks.json` を含む）、`~/.gemini`、`~/.cursor`、`~/.local/share/opencode`、`~/.emacs.d` など。
   - テストは `make-temp-file` で作った場所だけを使い、終わったら削除する。`CODEX_HOME` などの環境変数も、一時ディレクトリに向ける。
-- 再描画が必要な確認（window change hook など）には、端末版を使う。
-  - 例：`script -q /dev/null emacs -Q -nw -L . -l <一時ファイル>`
-  - GUI の Emacs は起動しない。起動したプロセスは必ず終了させ、一時ファイルも削除する。
+  - 例外は、ユーザーが指示して sandbox で本物のエージェントを動かすときだけ（4 章）。
 
 ## 2. 実装前に、Emacs 標準や他パッケージへの影響を調べて報告する
 
@@ -63,17 +74,63 @@ agent-monitor は、vterm で動く AI コーディングエージェント（Cl
 
 ## 4. テスト
 
+テストは 2 段で行う。
+
+- ERT（batch）：ユーザーの設定に左右されない回帰テスト。変更のたびに全ファイルを実行する。
+- sandbox（GUI 版 Emacs）：ERT では確かめられない挙動の確認。再描画、window change hook、フレームやウインドウの操作、ghostel / vterm の中での動き、本物のエージェントとの組み合わせ。
+
+確認は ghostel を先に行い、vterm は追随させる。
+
+### 4.1 ERT
+
 ```sh
 for t in test/*-test.el; do
   emacs -Q --batch -L . -l ert -l "$t" -f ert-run-tests-batch-and-exit
 done
 ```
 
+結果はファイルごとに見て、全ファイルに `Ran N tests` の行があることを確かめる（読み込みで失敗したファイルは、テストが 0 件のまま終わる）。
+
 batch モードの落とし穴：
 
-- 再描画が起きないので、`window-buffer-change-functions` などの window change hook は発火しない。テストでは hook を `run-hook-with-args` で直接呼び、実際の発火は 1 章の端末版で確かめる。
+- 再描画が起きないので、`window-buffer-change-functions` などの window change hook は発火しない。テストでは hook を `run-hook-with-args` で直接呼び、実際の発火は sandbox で確かめる。
 - 名前が空白で始まるバッファは、`window-prev-buffers` に記録されない。ウインドウ履歴を使うテストでは、空白で始まらない名前にする。
 - `cl-defstruct` のアクセサはインライン化されるので、`cl-letf` で差し替えても効かない。本物の struct を `make-agent-monitor-session` で作って渡す。
+
+### 4.2 sandbox
+
+sandbox は、本体と分けた GUI 版 Emacs である。普段の設定一式（`~/.emacs.d`）を読み、agent-monitor はこのリポジトリの作業ツリー（`~/src/emacs-agent-monitor`）から読み込まれる。
+起動は次のスクリプトだけを使い、バックグラウンドで実行する。名前はテーマを表す短い英数字にする。
+
+```sh
+~/.emacs.d/bin/emacs-sandbox <名前>
+```
+
+スクリプトは `~/.emacs.d-sandbox/<名前>` に `~/.emacs.d` の worktree（ブランチ `sandbox/<名前>`）を作り、そこを `--init-directory` にして起動する。`states/` は空で作り、server の socket は `~/.emacs.d-sandbox/<名前>/run/emacs/server` に置く。`HOME` は変えない。
+
+- 起動後は socket ができるまで待つ。
+- 操作は次の形で送る。`load`、`setq`、フレームの操作を含め、確認に必要な評価をしてよい。
+
+  ```sh
+  /Applications/Emacs.app/Contents/MacOS/bin/emacsclient -s ~/.emacs.d-sandbox/<名前>/run/emacs/server --eval '<式>'
+  ```
+
+- sandbox の中から `emacsclient` を同期で実行させない（`shell-command-to-string` など）。sandbox が自分の server に応答できず止まる。子プロセスから試すときは `start-process` を使う。
+- 長い文字列や大きな結果は、`make-temp-file` で作ったファイルに書かせてから読む。
+- 終わったら `--eval '(kill-emacs)'` を送って止め、worktree とブランチを消す。止めて消すのは、自分が起動した sandbox だけにする。
+
+  ```sh
+  git -C ~/.emacs.d worktree remove --force ~/.emacs.d-sandbox/<名前>
+  git -C ~/.emacs.d branch -D sandbox/<名前>
+  ```
+
+  - `--force` は symlink を消すだけで、本体の `elpa/` などは消えない。
+  - `~/.emacs.d` の worktree のファイルを確認のために変えてもよいが、main へはマージしない。
+- 本体と共有するのは、symlink した `elpa/`、`eln-cache/`、`dict/`、`info/`、`mac-ime/`、`cl-docs/`、`notes` である。これらに書き込まない。
+- 普段の設定を読むので、結果がユーザーの設定に左右されることがある。設定に依らない性質は ERT で確かめる。
+- 本物のエージェント（Claude Code、Codex、agy）を動かすのは、ユーザーが指示したときだけにする。
+  - transcript や会話が本物のデータに書き込まれるので、何が増えたか（ファイル、会話の ID）を報告する。
+  - `claude` と `codex` はシェル関数で止められている。`claude-personal` などの環境のコマンドを使う。
 
 ## 5. コミット
 
