@@ -1831,6 +1831,7 @@ Headings are known only when the buffer is in `gfm-view-mode'."
     (define-key map (kbd "o") #'agent-monitor-goto-buffer-other-window)
     (define-key map (kbd "d") #'agent-monitor-open-dired)
     (define-key map (kbd "G") #'agent-monitor-open-magit)
+    (define-key map (kbd "x") #'agent-monitor-launch)
     (define-key map (kbd "C-c C-k") #'agent-monitor-interrupt)
     (define-key map (kbd "q") #'agent-monitor-reply-quit)
     (define-key map (kbd "?") #'agent-monitor-show-keys)

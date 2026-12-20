@@ -1463,6 +1463,12 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
               #'agent-monitor-show-keys))
   (should-not (lookup-key agent-monitor-prompt-mode-map (kbd "?"))))
 
+(ert-deftest agent-monitor-dashboard-test-launch-key-in-reply-buffer ()
+  ;; x starts a new session in the reply buffer as in the dashboard.
+  (dolist (map (list agent-monitor-dashboard-mode-map
+                     agent-monitor-reply-keys-mode-map))
+    (should (eq (lookup-key map (kbd "x")) #'agent-monitor-launch))))
+
 (ert-deftest agent-monitor-dashboard-test-show-keys ()
   ;; The list comes from the buffer's keymap, in its order, with a key
   ;; bound there by the user too; M- keys are named as such.

@@ -96,6 +96,7 @@ In the reply buffer `r` opens (`agent-monitor-reply-keys-mode-map`):
 | `M-p` / `M-n` | Show the reply before / after     |
 | `o` / `d` / `G` | As in the dashboard             |
 | `g`   | Read the transcript again and show the newest reply |
+| `x`   | Start a new session, as in the dashboard  |
 | `C-c C-k` | Interrupt the agent, as in the dashboard |
 | `q`   | Kill the buffer and go back               |
 | `?`   | List the keys                             |
@@ -400,10 +401,10 @@ directory yourself. Directories missing from the alist are not listed.
 
 ### Starting a new session
 
-`M-x agent-monitor-launch` (or `x` in the dashboard) asks for a directory
-and for a command, then opens a new terminal in that directory and types
-the command into its shell. The terminal is the one
-`agent-monitor-resume-terminal` names (vterm or ghostel).
+`M-x agent-monitor-launch` (or `x` in the dashboard or the reply buffer)
+asks for a directory and for a command, then opens a new terminal in
+that directory and types the command into its shell. The terminal is
+the one `agent-monitor-resume-terminal` names (vterm or ghostel).
 With ghostel, `agent-monitor-resume-display` and `agent-monitor-resume-select`
 choose the window (see [The window of a new terminal](#the-window-of-a-new-terminal)).
 
