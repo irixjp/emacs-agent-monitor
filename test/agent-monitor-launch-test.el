@@ -10,6 +10,7 @@
 (require 'agent-monitor-launch)
 
 (defvar consult-dir-default-command)
+(defvar consult-dir-sources)
 
 (ert-deftest agent-monitor-launch-test-commands ()
   ;; Without its own list, the resume commands are offered, once each.
@@ -30,7 +31,8 @@
   ;; provide the feature and take it back afterwards.
   (provide 'consult-dir)
   (unwind-protect
-      (let ((consult-dir-default-command #'ignore))
+      (let ((consult-dir-default-command #'ignore)
+            (consult-dir-sources nil))
         (cl-letf (((symbol-function 'consult-dir)
                    (lambda ()
                      (let ((default-directory "~/work/proj"))
@@ -58,6 +60,7 @@
 (ert-deftest agent-monitor-launch-test-interactive ()
   (let ((dir (make-temp-file "agent-monitor-launch" t))
         (agent-monitor-launch-commands '("claude-personal" "codex-personal"))
+        (agent-monitor-launch-directory-history nil)
         ran prompt)
     (unwind-protect
         (cl-letf (((symbol-function 'agent-monitor-launch--read-directory)
@@ -86,6 +89,53 @@
     (should-error (agent-monitor-launch "/nonexistent/agent-monitor/" "claude")
                   :type 'user-error)
     (should-error (agent-monitor-launch temporary-file-directory "") :type 'user-error)))
+
+(ert-deftest agent-monitor-launch-test-directory-history ()
+  ;; A launched directory becomes the newest entry, abbreviated, with a
+  ;; trailing slash and only once; the oldest ones are dropped.
+  (let* ((dir (file-name-as-directory (make-temp-file "agent-monitor-launch" t)))
+         (name (abbreviate-file-name dir))
+         (agent-monitor-launch-directory-history (list "/older/a/" "/older/b/"))
+         (agent-monitor-launch-recent-directories 3))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-monitor-resume--run-in-terminal) #'ignore))
+          (agent-monitor-launch dir "claude-a")
+          (should (equal agent-monitor-launch-directory-history
+                         (list name "/older/a/" "/older/b/")))
+          (agent-monitor-launch--remember "/newer/c")
+          (should (equal agent-monitor-launch-directory-history
+                         (list "/newer/c/" name "/older/a/")))
+          (agent-monitor-launch (directory-file-name dir) "claude-a")
+          (should (equal agent-monitor-launch-directory-history
+                         (list name "/newer/c/" "/older/a/")))
+          ;; Only directories that still exist are offered.
+          (should (equal (agent-monitor-launch--recent-directories) (list name)))
+          ;; A failed launch is not remembered.
+          (should-error (agent-monitor-launch "/nonexistent/agent-monitor/" "claude-a")
+                        :type 'user-error)
+          (should (equal (car agent-monitor-launch-directory-history) name))
+          (let ((agent-monitor-launch-recent-directories 0))
+            (agent-monitor-launch--remember dir)
+            (should-not agent-monitor-launch-directory-history)))
+      (delete-directory dir t))))
+
+(ert-deftest agent-monitor-launch-test-recent-source-first ()
+  ;; `consult-dir' is given the remembered directories as its first
+  ;; source, only while the directory is read.
+  (let ((consult-dir-default-command #'ignore)
+        (consult-dir-sources '(some-source))
+        seen)
+    (provide 'consult-dir)
+    (unwind-protect
+        (cl-letf (((symbol-function 'consult-dir)
+                   (lambda () (setq seen consult-dir-sources))))
+          (agent-monitor-launch--read-directory)
+          (should (equal seen '(agent-monitor-launch--source-recent some-source)))
+          (should (equal consult-dir-sources '(some-source)))
+          (should (eq (plist-get agent-monitor-launch--source-recent :category) 'file))
+          (should (eq (plist-get agent-monitor-launch--source-recent :items)
+                      #'agent-monitor-launch--recent-directories)))
+      (setq features (delq 'consult-dir features)))))
 
 (ert-deftest agent-monitor-launch-test-run-in-terminal ()
   ;; The terminal opens in DIR, and the command is typed into it later.

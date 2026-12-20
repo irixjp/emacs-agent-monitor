@@ -414,6 +414,21 @@ installed, so its sources (bookmarks, projects, recent directories; see
 `consult-dir-sources`) are offered, and with `read-directory-name`
 otherwise.
 
+The directories you started sessions in are remembered, newest first,
+in `agent-monitor-launch-directory-history`, up to
+`agent-monitor-launch-recent-directories` of them. With consult-dir they
+are offered first, as the group "Recent launches" above its own sources
+(narrow to them with `x`), so the directory of the last session is the
+first candidate; one that no longer exists is left out. A directory may
+be listed again by a source of consult-dir. To keep the list across
+Emacs sessions, let `savehist-mode` save it:
+
+```emacs-lisp
+(with-eval-after-load 'savehist
+  (add-to-list 'savehist-additional-variables
+               'agent-monitor-launch-directory-history))
+```
+
 The commands come from `agent-monitor-launch-commands`, offered in the
 order given, with the first one selected. Each is typed into the shell,
 so shell aliases work:
@@ -590,6 +605,10 @@ shows or hides them.
 ;; Commands `agent-monitor-launch' offers, or nil for those of
 ;; `agent-monitor-resume-commands' (default: nil)
 (setq agent-monitor-launch-commands nil)
+
+;; How many directories `agent-monitor-launch' remembers and offers
+;; first (default: 10)
+(setq agent-monitor-launch-recent-directories 10)
 
 ;; Seconds between a pasted prompt and the Enter that submits it (default: 0.2)
 (setq agent-monitor-data-send-enter-delay 0.2)
