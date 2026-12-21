@@ -954,13 +954,27 @@ A list of (COMMANDS . DESCRIPTION), with keys looked up in
 `agent-monitor-prompt-mode-map'; see
 `agent-monitor-dashboard-keybinding-hint'.")
 
+(defvar-local agent-monitor-dashboard--prompt-cwd nil
+  "(CWD . ABBREVIATED) last shown on the tab line of this prompt buffer.
+The tab line is evaluated at every redisplay, and `abbreviate-file-name'
+asks the file system whether names are case-insensitive each time, so
+the abbreviation is kept until the session's directory changes.")
+
+(defun agent-monitor-dashboard--prompt-abbreviated-cwd (session)
+  "Return SESSION's directory, abbreviated, for the prompt buffer's tab line."
+  (let ((cwd (or (agent-monitor-session-cwd session) "?")))
+    (unless (equal (car agent-monitor-dashboard--prompt-cwd) cwd)
+      (setq agent-monitor-dashboard--prompt-cwd
+            (cons cwd (abbreviate-file-name cwd))))
+    (cdr agent-monitor-dashboard--prompt-cwd)))
+
 (defun agent-monitor-dashboard--prompt-target ()
   "Return the tab line of the current prompt buffer: where it sends to."
   (let* ((session agent-monitor-dashboard--prompt-session)
          (status (agent-monitor-data-current-status session)))
     (format " To %s %s [%s]"
             (agent-monitor-session-type session)
-            (abbreviate-file-name (or (agent-monitor-session-cwd session) "?"))
+            (agent-monitor-dashboard--prompt-abbreviated-cwd session)
             (agent-monitor-dashboard--status-name
              status (and (not (agent-monitor-data-reported-p session))
                          (not (equal status "running")))))))

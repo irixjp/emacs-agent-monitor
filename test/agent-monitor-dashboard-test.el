@@ -588,6 +588,24 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
     (setq agent-monitor-osc--root
           (and state (list :state state :app "claude-code" :since 1.0)))))
 
+(ert-deftest agent-monitor-dashboard-test-prompt-abbreviated-cwd ()
+  ;; The tab line abbreviates the directory once, and again only after it
+  ;; changes.
+  (with-temp-buffer
+    (let ((session (make-agent-monitor-session :type "claude" :cwd "/tmp/a"))
+          (calls 0))
+      (cl-letf (((symbol-function 'abbreviate-file-name)
+                 (lambda (name) (setq calls (1+ calls)) (concat "~" name))))
+        (should (equal (agent-monitor-dashboard--prompt-abbreviated-cwd session) "~/tmp/a"))
+        (should (equal (agent-monitor-dashboard--prompt-abbreviated-cwd session) "~/tmp/a"))
+        (should (= calls 1))
+        (setf (agent-monitor-session-cwd session) "/tmp/b")
+        (should (equal (agent-monitor-dashboard--prompt-abbreviated-cwd session) "~/tmp/b"))
+        (should (= calls 2))
+        (setf (agent-monitor-session-cwd session) nil)
+        (should (equal (agent-monitor-dashboard--prompt-abbreviated-cwd session) "~?"))
+        (should (= calls 3))))))
+
 (ert-deftest agent-monitor-dashboard-test-prompt-send ()
   (agent-monitor-dashboard-test--with-prompt (session sent)
     (agent-monitor-dashboard-test--report vt "idle")
