@@ -980,7 +980,11 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                (concat "s:Send  M-p/M-n:Older/Newer  o:Other Win  d:Dired  G:Magit\n"
                        "g:Refresh  C-c C-k:Stop  q:Back  ?:Help\n")
                text))
-      (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n\n## 結論" text))
+      (should (string-match-p "^\\[DONE\\] claude /tmp/w\nPrompt: 聞いた\n─+\n\n## 結論" text))
+      ;; The rule before the reply keeps its face under font lock.
+      (let ((rule (1+ (string-match "\n─+\n\n## 結論" text))))
+        (should (eq (get-text-property rule 'face text) 'agent-monitor-separator))
+        (should (eq (get-text-property rule 'font-lock-face text) 'agent-monitor-separator)))
       (should (string-suffix-p (concat reply "\n") text))
       (should-not (string-match-p "previous turn" text)))
     ;; Without a history, in other states, the card's reply is the
@@ -1001,7 +1005,7 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                  (make-agent-monitor-session :type "agy" :status "idle"
                                              :last-prompt "数えて" :last-reply "1"))))
       (should (string-match-p
-               "^Prompt: 数えて\n(Only the first line: agy reports no more of its reply.)\n\n1\n"
+               "^Prompt: 数えて\n(Only the first line: agy reports no more of its reply.)\n─+\n\n1\n"
                text))
       (should-not (string-match-p "previous turn" text)))
     (should-not (string-match-p
@@ -1058,7 +1062,7 @@ once, and the prompt history is kept in HISTORY-FILE, a temporary file."
                                      :activity "answer: どちらにしますか？ (A · B)")
          turn 0)
         (should (string-match-p
-                 "^Prompt: 依頼\nNow: answer: どちらにしますか？ (A · B)\n\n"
+                 "^Prompt: 依頼\nNow: answer: どちらにしますか？ (A · B)\n─+\n\n"
                  (buffer-string)))))
     ;; Not for an older page, nor once the agent is done.
     (with-temp-buffer

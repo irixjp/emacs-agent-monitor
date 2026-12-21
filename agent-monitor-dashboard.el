@@ -1652,7 +1652,10 @@ window."
                                     (agent-monitor-session-type session))
                             'face 'agent-monitor-label)
                 "\n")))
-    (insert "\n")
+    ;; The rule is the key hint's; the blank line after it keeps the
+    ;; reply's Markdown starting a block, as in `gfm-view-mode'.
+    (insert (propertize (make-string sep-width ?─) 'face 'agent-monitor-separator)
+            "\n\n")
     (agent-monitor-dashboard--keep-faces start (point))
     (if (or (null reply) (string-empty-p reply))
         (insert (if turn
